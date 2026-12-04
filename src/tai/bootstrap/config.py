@@ -1,0 +1,80 @@
+"""Bootstrap settings.
+
+AGENT_CREATOR_MODEL   OpenRouter model id that designs the agent team.
+AGENT_MODEL_CATALOG   Path to the model catalog YAML (default: config/model_catalog.yaml).
+
+The catalog has no fixed schema. Code reads only the ids under `models:` (the allowlist) and the
+optional `max_agents_per_model:` mapping (model id -> hard cap on agents using it).
+The creator gets the whole file word for word: per-model notes, rules, default mappings and
+fallback chains, so you can extend the catalog without code changes.
+"""
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+DEFAULT_CATALOG_PATH = "config/model_catalog.yaml"
+
+
+class BootstrapConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class ModelCatalog:
+    text: str  # the file as written, shown to the creator
+    model_ids: tuple[str, ...]
+    max_agents_per_model: dict[str, int] = field(default_factory=dict)
+
+    @classmethod
+    def parse(cls, text: str) -> "ModelCatalog":
+        try:
+            doc: Any = yaml.safe_load(text)
+        except yaml.YAMLError as e:
+            raise BootstrapConfigError(f"model catalog is not valid YAML: {e}") from None
+        models = doc.get("models") if isinstance(doc, dict) else None
+        if not isinstance(models, dict) or not models:
+            raise BootstrapConfigError("model catalog needs a non-empty `models:` mapping of model id -> notes")
+        if not all(isinstance(k, str) and k for k in models):
+            raise BootstrapConfigError("model catalog `models:` keys must be model id strings")
+        caps = doc.get("max_agents_per_model") or {}
+        if not isinstance(caps, dict) or not all(
+            k in models and isinstance(v, int) and not isinstance(v, bool) and v >= 0 for k, v in caps.items()
+        ):
+            raise BootstrapConfigError(
+                "model catalog `max_agents_per_model:` must map catalog model ids to integers >= 0"
+            )
+        return cls(text=text, model_ids=tuple(models), max_agents_per_model=dict(caps))
+
+    @classmethod
+    def load(cls, path: str | Path) -> "ModelCatalog":
+        try:
+            text = Path(path).read_text(encoding="utf-8")
+        except OSError as e:
+            raise BootstrapConfigError(f"cannot read model catalog {str(path)!r}: {e}") from None
+        return cls.parse(text)
+
+
+@dataclass(frozen=True)
+class BootstrapConfig:
+    creator_model: str
+    catalog: ModelCatalog
+
+    def __post_init__(self) -> None:
+        if not self.creator_model:
+            raise BootstrapConfigError("AGENT_CREATOR_MODEL is empty")
+
+    @property
+    def model_ids(self) -> list[str]:
+        return list(self.catalog.model_ids)
+
+    @classmethod
+    def from_env(cls) -> "BootstrapConfig":
+        creator = os.environ.get("AGENT_CREATOR_MODEL", "")
+        if not creator:
+            raise BootstrapConfigError("AGENT_CREATOR_MODEL is not set")
+        path = os.environ.get("AGENT_MODEL_CATALOG", DEFAULT_CATALOG_PATH)
+        return cls(creator, ModelCatalog.load(path))

@@ -1,0 +1,244 @@
+"""Bootstrap: AGENT_CREATOR_MODEL reads the domain pack and designs the expert team.
+
+One structured-output call. The JSON schema restricts `model` to the catalog's ids; everything
+the schema cannot express (agent count, unique ids, required roles) is checked in code.
+On a failed check the errors go back to the creator, up to MAX_ATTEMPTS calls in total.
+An empty or cut-off completion (e.g. a reasoning runaway) is retried fresh with a new seed.
+Agent max_tokens below the floor for their reasoning effort are raised in code, not rejected.
+"""
+
+import json
+import logging
+from typing import Any
+
+from pydantic import ValidationError
+
+from tai.bootstrap.config import BootstrapConfig
+from tai.bootstrap.roster import (
+    MAX_MAX_TOKENS,
+    MAX_TOKENS_FLOOR_BY_EFFORT,
+    MIN_MAX_TOKENS,
+    REASONING_EFFORTS,
+    SLUG,
+    AgentSpec,
+    Roster,
+    TeamHints,
+)
+from tai.inference import ChatRequest, InferenceProvider, InferenceResponseError, JsonSchema, Message
+
+log = logging.getLogger(__name__)
+
+MAX_ATTEMPTS = 3
+TEMPERATURE = 0.2
+SEED = 7  # attempt n uses SEED + n - 1, so a fresh retry does not repeat a runaway
+# Output budget for the creator call (reasoning + roster JSON). A 9-agent roster is ~6-8K tokens;
+# the rest is room for reasoning. Without a cap, one run reasoned for 8 minutes and returned nothing.
+CREATOR_MAX_TOKENS = 32_000
+
+CREATOR_SYSTEM = """\
+You design a team of AI expert agents. The team will judge product ideas for one domain and \
+produce a verdict and a plan. A deterministic orchestrator (code, not an LLM) will call each \
+agent with your system prompt as its system message, then give it the idea in a user message. \
+Agents do not get the whole pack; they pull the documents they need through tools.
+
+You get the full domain pack (config, reference notes, prompts) and a model catalog.
+
+Design the team:
+- Each agent has one clear area of expertise that matters for judging ideas in this domain \
+(for example technical feasibility, raw material, equipment and process, market and pricing, \
+regulation, unit economics). Avoid overlap. Leave no important area uncovered.
+- Include at least one critical reviewer whose job is to find weak assumptions and missing data.
+- `id` is a short snake_case slug, unique in the team.
+- `model` must be an id from the catalog's `models:` section, verbatim. Follow the catalog: \
+its per-model notes, prices and every rule in it. Decide the roles first, from what this \
+domain needs, then pick each role's model by the kind of work it does: start from the \
+cheapest model whose strengths fit and whose weaknesses and avoid_for do not apply. \
+Use a default-mapping entry only when the role really does that job; a similar name in \
+another domain is not a match. Assign the strongest tier only when the catalog's \
+escalation criteria are met, and fewer strong agents is better. In `model_rationale`, name \
+the kind of work, why no cheaper model fits, and (for the strongest tier) which escalation \
+criteria hold.
+- Set `max_tokens` (MIN_TOKENS to MAX_TOKENS) and `reasoning_effort` (low, medium or high) \
+per agent, sized to its work and model; respect any catalog notes on verbosity or limits. \
+Reasoning tokens count toward `max_tokens`, so the budget must cover thinking plus the answer: \
+at least FLOOR_LOW for low, FLOOR_MEDIUM for medium and FLOOR_HIGH for high effort.
+- Each system prompt should tell the agent which kinds of pack documents to pull for its role.
+
+Each `system_prompt` must stand on its own (the agent sees nothing else from you) and must:
+- set the agent's role, scope, and what is out of scope (so it defers to the other agents),
+- name the domain facts, constraints and data from the pack that the agent should rely on,
+- require that every number the agent states carries value, unit, kind and source, \
+where kind is one of: fact (from the provided data, with the source cited), inference \
+(derived, with the derivation stated), assumption (stated as such) or missing (needed but not available),
+- forbid inventing facts, suppliers or figures, and forbid contacting any company or supplier,
+- tell the agent to answer in the structure the orchestrator asks for in the user message.
+Write the prompts in English, concise but complete (roughly 150 to 400 words each).
+"""
+for _k, _v in {
+    "MIN_TOKENS": MIN_MAX_TOKENS,
+    "MAX_TOKENS": MAX_MAX_TOKENS,
+    "FLOOR_LOW": MAX_TOKENS_FLOOR_BY_EFFORT["low"],
+    "FLOOR_MEDIUM": MAX_TOKENS_FLOOR_BY_EFFORT["medium"],
+    "FLOOR_HIGH": MAX_TOKENS_FLOOR_BY_EFFORT["high"],
+}.items():
+    CREATOR_SYSTEM = CREATOR_SYSTEM.replace(_k, str(_v))
+
+
+def roster_schema(config: BootstrapConfig) -> dict[str, Any]:
+    agent = {
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "description": "snake_case slug, unique in the team"},
+            "name": {"type": "string", "description": "short human-readable title"},
+            "role": {"type": "string", "description": "one or two sentences: what this agent judges"},
+            "model": {"type": "string", "enum": config.model_ids},
+            "model_rationale": {"type": "string"},
+            "max_tokens": {"type": "integer"},
+            "reasoning_effort": {"type": "string", "enum": list(REASONING_EFFORTS)},
+            "system_prompt": {"type": "string"},
+        },
+        "required": [
+            "id", "name", "role", "model", "model_rationale", "max_tokens", "reasoning_effort", "system_prompt"
+        ],
+        "additionalProperties": False,
+    }
+    return {
+        "type": "object",
+        "properties": {
+            "team_rationale": {"type": "string", "description": "why this set of agents covers the domain"},
+            "agents": {"type": "array", "items": agent},
+        },
+        "required": ["team_rationale", "agents"],
+        "additionalProperties": False,
+    }
+
+
+def _user_message(config: BootstrapConfig, files: dict[str, str], hints: TeamHints) -> str:
+    if hints.required_roles:
+        required = "\n".join(f"- id `{r.id}`: {r.description}" for r in hints.required_roles)
+    else:
+        required = "(none)"
+    pack = "\n\n".join(f'<file path="{p}">\n{files[p]}\n</file>' for p in sorted(files))
+    return f"""\
+## Model catalog
+<model_catalog>
+{config.catalog.text.strip()}
+</model_catalog>
+
+## Team constraints
+- Number of agents: between {hints.min_agents} and {hints.max_agents}, inclusive.
+- Agents that must exist, with exactly these ids:
+{required}
+- Extra instructions from the pack author: {hints.instructions.strip() or "(none)"}
+
+## Domain pack
+{pack}
+"""
+
+
+def validate_roster(data: Any, config: BootstrapConfig, hints: TeamHints) -> list[str]:
+    """Return human-readable problems; empty means the roster is acceptable."""
+    if not isinstance(data, dict) or not isinstance(data.get("agents"), list):
+        return ["top level must be an object with an `agents` array"]
+    errors: list[str] = []
+    agents = data["agents"]
+    if not (hints.min_agents <= len(agents) <= hints.max_agents):
+        errors.append(f"team has {len(agents)} agents; need {hints.min_agents} to {hints.max_agents}")
+    ids: list[str] = []
+    allowed = set(config.model_ids)
+    for i, a in enumerate(agents):
+        try:
+            spec = AgentSpec.model_validate(a)
+        except ValidationError as e:
+            errors.append(f"agents[{i}] is malformed: {e}")
+            continue
+        ids.append(spec.id)
+        if not SLUG.match(spec.id):
+            errors.append(f"agents[{i}].id {spec.id!r} is not a snake_case slug (2-40 chars, starts with a letter)")
+        if spec.model not in allowed:
+            errors.append(f"agent {spec.id!r} uses model {spec.model!r}, which is not in the catalog")
+        if not (MIN_MAX_TOKENS <= spec.max_tokens <= MAX_MAX_TOKENS):
+            errors.append(
+                f"agent {spec.id!r} max_tokens {spec.max_tokens} is outside {MIN_MAX_TOKENS}..{MAX_MAX_TOKENS}"
+            )
+        if len(spec.system_prompt.split()) < 50:
+            errors.append(f"agent {spec.id!r} has a system_prompt that is too short to stand on its own")
+    used = [a.get("model") for a in agents if isinstance(a, dict)]
+    for model_id, cap in config.catalog.max_agents_per_model.items():
+        if used.count(model_id) > cap:
+            errors.append(f"{used.count(model_id)} agents use {model_id}; the catalog allows at most {cap}")
+    dupes = sorted({x for x in ids if ids.count(x) > 1})
+    if dupes:
+        errors.append(f"duplicate agent ids: {dupes}")
+    missing = [r.id for r in hints.required_roles if r.id not in ids]
+    if missing:
+        errors.append(f"required agent ids are missing: {missing}")
+    return errors
+
+
+class RosterCreationError(Exception):
+    pass
+
+
+def apply_token_floors(agents: list[AgentSpec]) -> list[AgentSpec]:
+    """Raise each agent's max_tokens to the floor for its reasoning effort."""
+    out = []
+    for a in agents:
+        floor = MAX_TOKENS_FLOOR_BY_EFFORT[a.reasoning_effort]
+        if a.max_tokens < floor:
+            log.info("agent %s: max_tokens %d -> %d (floor for %s effort)", a.id, a.max_tokens, floor, a.reasoning_effort)
+            a = a.model_copy(update={"max_tokens": floor})
+        out.append(a)
+    return out
+
+
+async def create_roster(
+    provider: InferenceProvider,
+    config: BootstrapConfig,
+    files: dict[str, str],
+    hints: TeamHints,
+) -> Roster:
+    model = provider.chat_model(config.creator_model)
+    schema = JsonSchema(name="agent_roster", schema=roster_schema(config))
+    messages = [Message.system(CREATOR_SYSTEM), Message.user(_user_message(config, files, hints))]
+
+    errors: list[str] = []
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        request = ChatRequest(
+            messages=messages,
+            temperature=TEMPERATURE,
+            seed=SEED + attempt - 1,
+            max_tokens=CREATOR_MAX_TOKENS,
+            json_schema=schema,
+        )
+        try:
+            resp = await model.complete(request)
+        except InferenceResponseError as e:  # e.g. empty completion after hitting the token limit
+            errors = [f"no usable completion: {e}"]
+            log.warning("roster attempt %d/%d failed: %s", attempt, MAX_ATTEMPTS, e)
+            continue  # nothing to show the creator; retry the same conversation with a new seed
+        if resp.finish_reason == "length":
+            errors = [f"completion cut off at the {CREATOR_MAX_TOKENS}-token limit"]
+            log.warning("roster attempt %d/%d cut off at max_tokens", attempt, MAX_ATTEMPTS)
+            continue  # truncated JSON is useless as feedback; retry fresh
+        try:
+            data = json.loads(resp.content)
+        except json.JSONDecodeError as e:
+            errors = [f"response is not valid JSON: {e}"]
+        else:
+            errors = validate_roster(data, config, hints)
+            if not errors:
+                return Roster(
+                    creator_model=resp.model,
+                    team_rationale=data["team_rationale"],
+                    agents=apply_token_floors([AgentSpec.model_validate(a) for a in data["agents"]]),
+                )
+        log.warning("roster attempt %d/%d rejected: %s", attempt, MAX_ATTEMPTS, errors)
+        messages += [
+            Message.assistant(resp.content),
+            Message.user(
+                "The roster was rejected. Fix these problems and return the full roster again:\n"
+                + "\n".join(f"- {e}" for e in errors)
+            ),
+        ]
+    raise RosterCreationError(f"no valid roster after {MAX_ATTEMPTS} attempts: {errors}")

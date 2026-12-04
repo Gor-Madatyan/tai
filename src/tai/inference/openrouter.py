@@ -1,6 +1,7 @@
 """OpenRouter implementation of the inference interface (OpenAI-compatible chat completions)."""
 
 import asyncio
+import logging
 import os
 from typing import Any
 
@@ -20,6 +21,11 @@ from tai.inference.base import (
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+# Optional request fields (payload key -> OpenRouter supported_parameters name). If a model does not
+# list one, it is dropped instead of sent: with require_parameters, sending it would leave no endpoints.
+OPTIONAL_PARAMS = {"temperature": "temperature", "seed": "seed", "reasoning": "reasoning"}
+
+log = logging.getLogger(__name__)
 
 
 class OpenRouterProvider(InferenceProvider):
@@ -41,6 +47,8 @@ class OpenRouterProvider(InferenceProvider):
         if app_title:
             headers["X-Title"] = app_title
         self.max_retries = max_retries
+        self._supported: dict[str, frozenset[str]] | None = None
+        self._supported_lock = asyncio.Lock()
         self._http = httpx.AsyncClient(
             base_url=base_url, headers=headers, timeout=timeout, transport=transport
         )
@@ -57,6 +65,23 @@ class OpenRouterProvider(InferenceProvider):
 
     async def aclose(self) -> None:
         await self._http.aclose()
+
+    async def supported_parameters(self, model_id: str) -> frozenset[str] | None:
+        """Parameters the model accepts, from GET /models (fetched once). None if unknown,
+        in which case callers send everything as requested."""
+        async with self._supported_lock:
+            if self._supported is None:
+                try:
+                    resp = await self._http.get("/models")
+                    resp.raise_for_status()
+                    self._supported = {
+                        m["id"]: frozenset(m.get("supported_parameters") or ())
+                        for m in resp.json()["data"]
+                    }
+                except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+                    log.warning("could not load OpenRouter model list: %r", e)
+                    return None  # try again next call
+        return self._supported.get(model_id)
 
     async def post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         """POST with retry and exponential backoff on transient failures."""
@@ -90,7 +115,7 @@ class OpenRouterChatModel(ChatModel):
         super().__init__(model_id)
         self._provider = provider
 
-    def _payload(self, req: ChatRequest) -> dict[str, Any]:
+    def _payload(self, req: ChatRequest, supported: frozenset[str] | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.model_id,
             "messages": [{"role": m.role.value, "content": m.content} for m in req.messages],
@@ -101,6 +126,8 @@ class OpenRouterChatModel(ChatModel):
             payload["max_tokens"] = req.max_tokens
         if req.seed is not None:
             payload["seed"] = req.seed
+        if req.reasoning_effort is not None:
+            payload["reasoning"] = {"effort": req.reasoning_effort}
         if req.json_schema is not None:
             payload["response_format"] = {
                 "type": "json_schema",
@@ -112,10 +139,16 @@ class OpenRouterChatModel(ChatModel):
             }
             # Route only to upstream providers that honour response_format.
             payload["provider"] = {"require_parameters": True}
+        if supported is not None:
+            for key, param in OPTIONAL_PARAMS.items():
+                if key in payload and param not in supported:
+                    log.info("%s does not support %r; dropping it", self.model_id, param)
+                    del payload[key]
         return payload
 
     async def complete(self, request: ChatRequest) -> ChatResponse:
-        data = await self._provider.post("/chat/completions", self._payload(request))
+        supported = await self._provider.supported_parameters(self.model_id)
+        data = await self._provider.post("/chat/completions", self._payload(request, supported))
         # OpenRouter can return HTTP 200 with an error body (e.g. upstream failure).
         if "error" in data:
             raise InferenceResponseError(f"OpenRouter error: {data['error']}")

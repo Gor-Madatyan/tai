@@ -4,15 +4,22 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from tai.api import pack
+from tai.bootstrap import BootstrapConfig
 from tai.inference import InferenceProvider, create_provider
 
 
-def create_app(provider: InferenceProvider | None = None) -> FastAPI:
+def create_app(
+    provider: InferenceProvider | None = None,
+    bootstrap_config: BootstrapConfig | None = None,
+) -> FastAPI:
     """Build the app. Pass `provider` to inject one (e.g. in tests); the caller then owns it
-    and must close it. Otherwise one is built from the environment at startup and closed at shutdown."""
+    and must close it. Otherwise one is built from the environment at startup and closed at shutdown.
+    `bootstrap_config` defaults to AGENT_CREATOR_MODEL and the AGENT_MODEL_CATALOG file."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        # Fail fast at startup if the agent creator is not configured.
+        app.state.bootstrap_config = bootstrap_config or BootstrapConfig.from_env()
         if provider is not None:
             app.state.provider = provider
             yield
@@ -28,6 +35,8 @@ def create_app(provider: InferenceProvider | None = None) -> FastAPI:
     app.state.pack = None
     # Global state: the shared InferenceProvider (one connection pool for all runs). Set in lifespan.
     app.state.provider = None
+    # Global state: settings for the agent creator that runs on every pack push. Set in lifespan.
+    app.state.bootstrap_config = None
     app.include_router(pack.router)
     return app
 

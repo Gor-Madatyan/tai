@@ -51,6 +51,7 @@ class ChatRequest:
     max_tokens: int | None = None
     seed: int | None = None
     json_schema: JsonSchema | None = None
+    reasoning_effort: str | None = None  # "low" | "medium" | "high"; ignored by models without reasoning
 
 
 @dataclass(frozen=True)
