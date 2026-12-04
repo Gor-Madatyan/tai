@@ -1,0 +1,143 @@
+"""OpenRouter implementation of the inference interface (OpenAI-compatible chat completions)."""
+
+import asyncio
+import os
+from typing import Any
+
+import httpx
+
+from tai.inference.base import (
+    ChatModel,
+    ChatRequest,
+    ChatResponse,
+    InferenceAuthError,
+    InferenceError,
+    InferenceProvider,
+    InferenceRateLimitError,
+    InferenceResponseError,
+    Usage,
+)
+
+DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+
+
+class OpenRouterProvider(InferenceProvider):
+    name = "openrouter"
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        base_url: str = DEFAULT_BASE_URL,
+        timeout: float = 120.0,
+        max_retries: int = 3,
+        app_title: str | None = "tai",
+        transport: httpx.AsyncBaseTransport | None = None,  # for tests
+    ) -> None:
+        if not api_key:
+            raise InferenceAuthError("OpenRouter API key is empty")
+        headers = {"Authorization": f"Bearer {api_key}"}
+        if app_title:
+            headers["X-Title"] = app_title
+        self.max_retries = max_retries
+        self._http = httpx.AsyncClient(
+            base_url=base_url, headers=headers, timeout=timeout, transport=transport
+        )
+
+    @classmethod
+    def from_env(cls, **kwargs: Any) -> "OpenRouterProvider":
+        key = os.environ.get("OPENROUTER_API_KEY", "")
+        if not key:
+            raise InferenceAuthError("OPENROUTER_API_KEY is not set")
+        return cls(key, **kwargs)
+
+    def chat_model(self, model_id: str) -> ChatModel:
+        return OpenRouterChatModel(self, model_id)
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+    async def post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """POST with retry and exponential backoff on transient failures."""
+        last: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            if attempt:
+                await asyncio.sleep(min(2**attempt, 30))
+            try:
+                resp = await self._http.post(path, json=payload)
+            except httpx.TransportError as e:
+                last = InferenceError(f"network error: {e!r}")
+                continue
+            if resp.status_code in (401, 403):
+                raise InferenceAuthError(f"OpenRouter {resp.status_code}: {resp.text}")
+            if resp.status_code in RETRYABLE_STATUS:
+                cls = InferenceRateLimitError if resp.status_code == 429 else InferenceError
+                last = cls(f"OpenRouter {resp.status_code}: {resp.text}")
+                continue
+            if resp.is_error:
+                raise InferenceError(f"OpenRouter {resp.status_code}: {resp.text}")
+            try:
+                return resp.json()
+            except ValueError as e:
+                raise InferenceResponseError(f"non-JSON response: {resp.text[:500]}") from e
+        assert last is not None
+        raise last
+
+
+class OpenRouterChatModel(ChatModel):
+    def __init__(self, provider: OpenRouterProvider, model_id: str) -> None:
+        super().__init__(model_id)
+        self._provider = provider
+
+    def _payload(self, req: ChatRequest) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self.model_id,
+            "messages": [{"role": m.role.value, "content": m.content} for m in req.messages],
+        }
+        if req.temperature is not None:
+            payload["temperature"] = req.temperature
+        if req.max_tokens is not None:
+            payload["max_tokens"] = req.max_tokens
+        if req.seed is not None:
+            payload["seed"] = req.seed
+        if req.json_schema is not None:
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": req.json_schema.name,
+                    "strict": req.json_schema.strict,
+                    "schema": req.json_schema.schema,
+                },
+            }
+            # Route only to upstream providers that honour response_format.
+            payload["provider"] = {"require_parameters": True}
+        return payload
+
+    async def complete(self, request: ChatRequest) -> ChatResponse:
+        data = await self._provider.post("/chat/completions", self._payload(request))
+        # OpenRouter can return HTTP 200 with an error body (e.g. upstream failure).
+        if "error" in data:
+            raise InferenceResponseError(f"OpenRouter error: {data['error']}")
+        try:
+            choice = data["choices"][0]
+            content = choice["message"]["content"]
+        except (KeyError, IndexError, TypeError) as e:
+            raise InferenceResponseError(f"unexpected response shape: {data}") from e
+        if content is None:
+            raise InferenceResponseError(f"empty completion (finish_reason={choice.get('finish_reason')})")
+
+        usage = None
+        if u := data.get("usage"):
+            usage = Usage(
+                prompt_tokens=u.get("prompt_tokens", 0),
+                completion_tokens=u.get("completion_tokens", 0),
+                cost_usd=u.get("cost"),
+            )
+        return ChatResponse(
+            content=content,
+            model=data.get("model", self.model_id),
+            finish_reason=choice.get("finish_reason"),
+            usage=usage,
+            raw=data,
+        )
