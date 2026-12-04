@@ -17,6 +17,16 @@ MAX_MAX_TOKENS = 32_000
 # spend it all thinking and return a cut-off answer. Code raises any lower value to this floor.
 MAX_TOKENS_FLOOR_BY_EFFORT = {"low": 1_000, "medium": 2_000, "high": 4_000}
 
+# Built into every team, whatever the pack says. A pack may list `critic` itself to reword the
+# description; it cannot remove it.
+CRITIC_ID = "critic"
+CRITIC_DESCRIPTION = (
+    "Critical reviewer. Does not judge the idea directly; reviews the other agents' outputs. "
+    "Finds weak or unstated assumptions, missing data, unsourced or mislabelled numbers "
+    "(fact vs inference vs assumption vs missing), contradictions between agents, and "
+    "conclusions the evidence does not support. Names which agent each problem comes from."
+)
+
 
 class RequiredRole(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -26,7 +36,10 @@ class RequiredRole(BaseModel):
 
 
 class TeamHints(BaseModel):
-    """Optional `team:` section of pack.yaml. Everything has a default."""
+    """Optional `team:` section of pack.yaml. Everything has a default.
+
+    The `critic` role is always added to `required_roles` if the pack does not list it.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -40,6 +53,9 @@ class TeamHints(BaseModel):
         if self.min_agents > self.max_agents:
             raise ValueError("team.min_agents is greater than team.max_agents")
         ids = [r.id for r in self.required_roles]
+        if CRITIC_ID not in ids:
+            self.required_roles.append(RequiredRole(id=CRITIC_ID, description=CRITIC_DESCRIPTION))
+            ids.append(CRITIC_ID)
         if len(ids) != len(set(ids)):
             raise ValueError("team.required_roles has duplicate ids")
         if len(ids) > self.max_agents:

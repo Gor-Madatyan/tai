@@ -52,6 +52,8 @@ Before activation, `AGENT_CREATOR_MODEL` reads every pack file and designs the e
 
 Code checks the result: the agent count, unique snake_case ids, required roles present, models in the catalog, `max_tokens` at most 32000, and prompts that are not too short. If a check fails, the errors go back to the creator, up to 3 attempts. An empty or cut-off creator response (its output is capped at 32K tokens) is retried with a new seed. Because reasoning tokens count toward `max_tokens`, code raises any agent's `max_tokens` to a floor for its reasoning effort: 1000 for low, 2000 for medium, 4000 for high. If bootstrap still fails, the request returns `502` and the previous pack stays active. The roster is kept in memory with the pack, so every push runs bootstrap again.
 
+Every team always has an agent with id `critic`. It does not judge the idea itself; it reviews the other agents' outputs for weak assumptions, missing data, unsourced numbers and contradictions. Code adds it to `required_roles` even when the pack doesn't list it. A pack can list `critic` to reword its description, but cannot remove it. It counts toward `max_agents`.
+
 `pack.yaml` can have an optional `team:` section. An invalid section returns `422`.
 
 ```yaml

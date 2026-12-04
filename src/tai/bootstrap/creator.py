@@ -47,7 +47,12 @@ Design the team:
 - Each agent has one clear area of expertise that matters for judging ideas in this domain \
 (for example technical feasibility, raw material, equipment and process, market and pricing, \
 regulation, unit economics). Avoid overlap. Leave no important area uncovered.
-- Include at least one critical reviewer whose job is to find weak assumptions and missing data.
+- The team always includes the agent with id `critic` (it is listed under required agents). \
+It does not judge the idea itself; it reviews the other agents' outputs and finds weak \
+assumptions, missing data, unsourced or mislabelled numbers, contradictions between agents and \
+unsupported conclusions. Its system prompt must say that it receives the other agents' outputs \
+and must attribute each problem to the agent it comes from. Follow any catalog rules about the \
+critic's model.
 - `id` is a short snake_case slug, unique in the team.
 - `model` must be an id from the catalog's `models:` section, verbatim. Follow the catalog: \
 its per-model notes, prices and every rule in it. Decide the roles first, from what this \
