@@ -5,6 +5,7 @@
 | Env var | Meaning |
 |---------|---------|
 | `OPENROUTER_API_KEY` | OpenRouter key. |
+| `OPENROUTER_TIMEOUT` | Seconds to wait for one model response (default 600), or `none` to wait indefinitely. Connecting always times out after 10 s. |
 | `AGENT_CREATOR_MODEL` | Model that designs the expert team when a pack is pushed. |
 | `AGENT_MODEL_CATALOG` | Path to the model catalog YAML. Default `config/model_catalog.yaml`, relative to the working directory. |
 

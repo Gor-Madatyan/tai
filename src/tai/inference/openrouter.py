@@ -20,6 +20,11 @@ from tai.inference.base import (
 )
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+# Calls are non-streaming, so the whole completion must arrive within the read timeout.
+# Bootstrap calls have taken up to ~150 s; 600 s leaves room. Connecting stays short so an
+# unreachable OpenRouter fails fast instead of hanging.
+DEFAULT_TIMEOUT = 600.0
+CONNECT_TIMEOUT = 10.0
 RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
 # Optional request fields (payload key -> OpenRouter supported_parameters name). If a model does not
 # list one, it is dropped instead of sent: with require_parameters, sending it would leave no endpoints.
@@ -36,7 +41,7 @@ class OpenRouterProvider(InferenceProvider):
         api_key: str,
         *,
         base_url: str = DEFAULT_BASE_URL,
-        timeout: float = 120.0,
+        timeout: float | None = DEFAULT_TIMEOUT,  # None: wait for the model indefinitely
         max_retries: int = 3,
         app_title: str | None = "tai",
         transport: httpx.AsyncBaseTransport | None = None,  # for tests
@@ -50,7 +55,10 @@ class OpenRouterProvider(InferenceProvider):
         self._supported: dict[str, frozenset[str]] | None = None
         self._supported_lock = asyncio.Lock()
         self._http = httpx.AsyncClient(
-            base_url=base_url, headers=headers, timeout=timeout, transport=transport
+            base_url=base_url,
+            headers=headers,
+            timeout=httpx.Timeout(timeout, connect=CONNECT_TIMEOUT),
+            transport=transport,
         )
 
     @classmethod
@@ -58,6 +66,8 @@ class OpenRouterProvider(InferenceProvider):
         key = os.environ.get("OPENROUTER_API_KEY", "")
         if not key:
             raise InferenceAuthError("OPENROUTER_API_KEY is not set")
+        if "timeout" not in kwargs and (raw := os.environ.get("OPENROUTER_TIMEOUT", "").strip()):
+            kwargs["timeout"] = _parse_timeout(raw)
         return cls(key, **kwargs)
 
     def chat_model(self, model_id: str) -> ChatModel:
@@ -108,6 +118,19 @@ class OpenRouterProvider(InferenceProvider):
                 raise InferenceResponseError(f"non-JSON response: {resp.text[:500]}") from e
         assert last is not None
         raise last
+
+
+def _parse_timeout(raw: str) -> float | None:
+    """OPENROUTER_TIMEOUT: seconds to wait for a completion, or "none" to wait indefinitely."""
+    if raw.lower() in ("none", "off", "0"):
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"OPENROUTER_TIMEOUT must be seconds or 'none', got {raw!r}") from None
+    if value < 0:
+        raise ValueError(f"OPENROUTER_TIMEOUT must not be negative, got {raw!r}")
+    return value
 
 
 class OpenRouterChatModel(ChatModel):
