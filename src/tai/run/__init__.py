@@ -7,6 +7,7 @@ turn layer (which needs the bootstrapped Pack) do not import each other.
 from tai.run.schema import ANSWER_STEP, STEPS, StepSpec, message_model, step_spec, strict_json_schema
 from tai.run.state import AgentRequest, CapReached, Issue, LedgerNumber, RunState, TurnRecord
 from tai.run.turn import TurnFailed, run_turn
+from tai.run.orchestrator import RunFailed, run_idea  # noqa: E402  (imports the modules above)
 
 __all__ = [
     "ANSWER_STEP",
@@ -15,11 +16,13 @@ __all__ = [
     "CapReached",
     "Issue",
     "LedgerNumber",
+    "RunFailed",
     "RunState",
     "StepSpec",
     "TurnFailed",
     "TurnRecord",
     "message_model",
+    "run_idea",
     "run_turn",
     "step_spec",
     "strict_json_schema",

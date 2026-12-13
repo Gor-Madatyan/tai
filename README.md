@@ -141,9 +141,27 @@ phases:
 
 The `max_turns` ceiling is 80 for every phase.
 
-### Turns (no API yet)
+### Runs: `POST /runs` and `GET /runs/{run_id}`
 
-The turn layer lives in [src/tai/run/](src/tai/run/). In one turn, one agent speaks once and returns a JSON message: a summary, claims, labelled numbers, issues it opens or resolves, questions for other agents (`needs`), and a payload for the step, such as `brief`, `screen_check` or `vote`. Code checks the message against the run state, gives numbers ledger ids (`t003.n1`) and issues ids (`I2`), and saves `state.json` after every turn. There is no orchestrator loop yet. Run turns by hand with:
+`POST /runs` with `{"idea": "...", "idea_source": "P01"}` starts a run of the active pack and returns `202` with a `run_id` at once. A run takes a few minutes. It keeps the pack it started with, so a later `PUT /pack` does not change it. `GET /runs/{run_id}` returns the status (`running`, `done` or `failed`), the current phase, the turn count, events (skipped turns, dropped requests) and, once they are written, the contents of `verdict.json` and `plan.json`. Runs are written to `TAI_RUNS_DIR` (default `outputs/dev/`, which is gitignored). Without a pack loaded, `POST /runs` returns `404`.
+
+The orchestrator ([src/tai/run/orchestrator.py](src/tai/run/orchestrator.py)) runs the phases in order: intake, screen, then debate or (after a confirmed screen fail) straight to verdict, then plan unless the verdict is `not_valid`. Expert turns in one step run concurrently. After each step, the questions agents asked each other (`needs`) are answered. A turn that fails or hits a cap is logged and skipped. The run fails only if intake gives no brief, the debate gives no votes, or the verdict has no explanation. Code sets the verdict label (a confirmed screen fail, or `tally_votes`); the chair only explains it.
+
+In `verdict.json` and `plan.json`, every `number_ids` list becomes `numbers`, the full ledger entries `{id, label, value, unit, kind, source}`. Before a file is written, code refuses any JSON number outside such an entry.
+
+From the command line:
+
+```
+uv run python scripts/run_idea.py domain_packs/bentonite --data data --idea sample:C                 # bootstrap, then run
+uv run python scripts/run_idea.py domain_packs/bentonite --data data --roster roster.json --idea P01 # reuse a roster
+uv run python scripts/run_idea.py domain_packs/bentonite --data data --out outputs --idea P01        # a deliverable run
+```
+
+Each run directory holds `state.json` (the full transcript, saved after every turn), `roster.json` (the team that ran), `verdict.json` and, when there is a plan, `plan.json`.
+
+#### Single turns
+
+In one turn, one agent speaks once and returns a JSON message: a summary, claims, labelled numbers, issues it opens or resolves, questions for other agents (`needs`), and a payload for the step, such as `brief`, `screen_check` or `vote`. Code checks the message against the run state, gives numbers ledger ids (`t003.n1`) and issues ids (`I2`), and saves `state.json` after every turn. To run one turn by hand:
 
 ```
 uv run python scripts/run_turn.py domain_packs/bentonite --data data --save-roster roster.json --idea sample:C
@@ -151,7 +169,11 @@ uv run python scripts/run_turn.py domain_packs/bentonite --data data --roster ro
     --run outputs/dev/<run_id> --agent raw_material --phase screen --step checks
 ```
 
-`--idea` takes `sample:A|B|C`, a profile id (`P01`), `@file` or text. Runs go to `outputs/dev/` (gitignored). `--roster` reuses a saved roster so you don't bootstrap again; it is a dev convenience, and the server still keeps rosters in memory only.
+`--idea` takes `sample:A|B|C`, a profile id (`P01`), `@file` or text. `--roster` reuses a saved roster so you don't bootstrap again; it is a dev convenience, and the server still keeps rosters in memory only.
+
+### Tests
+
+`uv run pytest` runs offline checks of the orchestrator, the output writers and `POST /runs`, with a scripted fake provider (no API calls).
 
 ### `GET /pack`
 

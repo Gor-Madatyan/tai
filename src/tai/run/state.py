@@ -17,7 +17,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from tai.orchestrator.phases import CHAIR_ID, PhaseId, PhaseSettings
+from tai.orchestrator.phases import CHAIR_ID, PhaseId, PhaseSettings, VerdictLabel
 from tai.run.schema import NumberKind, Severity
 
 STATE_FILE = "state.json"
@@ -113,6 +113,19 @@ class RunState(BaseModel):
     turns: list[TurnRecord] = Field(default_factory=list)
     # phase -> agent -> turns taken (failed turns count too)
     turn_counts: dict[str, dict[str, int]] = Field(default_factory=dict)
+    # Turn numbers handed out so far. Turns can run concurrently and are appended to `turns` only
+    # when they finish, so `len(turns)` cannot number them (ledger ids t004.n1 would collide).
+    turns_started: int = 0
+
+    # Set by the orchestrator (tai.run.orchestrator).
+    status: Literal["running", "done", "failed"] = "running"
+    error: str | None = None  # why the run failed
+    events: list[str] = Field(default_factory=list)  # skipped turns, dropped requests, ...
+    screen_fails: list[dict[str, Any]] = Field(default_factory=list)  # fails the critic confirmed
+    verdict_label: VerdictLabel | None = None
+    verdict_method: Literal["screen_fail", "tally"] | None = None
+    votes: list[dict[str, Any]] = Field(default_factory=list)
+    outputs: list[str] = Field(default_factory=list)  # files written next to state.json
 
     # --- lookups --------------------------------------------------------------------------------
 
@@ -142,6 +155,11 @@ class RunState(BaseModel):
         if self.agent_turns(phase, agent) >= settings.max_turns_per_agent:
             raise CapReached(f"{agent} has used its {settings.max_turns_per_agent} turns in {phase}")
 
+    def start_turn(self) -> int:
+        """Hand out the next turn number (1-based, unique even for concurrent turns)."""
+        self.turns_started = max(self.turns_started, len(self.turns)) + 1
+        return self.turns_started
+
     def count_turn(self, phase: PhaseId, agent: str) -> None:
         per_phase = self.turn_counts.setdefault(phase, {})
         per_phase[agent] = per_phase.get(agent, 0) + 1
@@ -168,9 +186,9 @@ class RunState(BaseModel):
         for ref in sorted(set(_number_refs(msg)) - known):
             errors.append(f"number id {ref!r} is referenced but is neither in your `numbers` nor in the ledger")
         for r in msg.get("issues_resolved", []):
-            issue = self.issue(r["issue_id"])
-            if issue is None or issue.status != "open":
-                errors.append(f"issue {r['issue_id']!r} is not an open issue")
+            # An issue already resolved is fine: a concurrent turn may have closed it first.
+            if self.issue(r["issue_id"]) is None:
+                errors.append(f"issue {r['issue_id']!r} is not an issue id")
         for i in msg.get("issues_opened", []):
             if i["against_agent"] is not None and i["against_agent"] not in roster_ids:
                 errors.append(f"issue {i['title']!r}: against_agent {i['against_agent']!r} is not an agent id")
@@ -214,6 +232,8 @@ class RunState(BaseModel):
         for r in msg.get("issues_resolved", []):
             issue = self.issue(r["issue_id"])
             assert issue is not None
+            if issue.status != "open":
+                continue
             issue.status = "resolved"
             issue.history.append(IssueEvent(turn=t, agent=agent, action="resolved", note=r["note"]))
         depth = (request.depth + 1) if request else 1

@@ -64,8 +64,9 @@ class IssueIn(_Strict):
     @model_validator(mode="before")
     @classmethod
     def fill_title(cls, data: Any) -> Any:
-        # Some models drop `title` even under a strict schema. It only labels the issue, so derive
-        # it from the detail instead of failing the turn. (The JSON schema still requires it.)
+        # Safety net: a model may still leave `title` out (it used to be missing from the schema
+        # entirely; see strict_json_schema). It only labels the issue, so derive it from the
+        # detail instead of failing the turn.
         if isinstance(data, dict) and not data.get("title") and isinstance(data.get("detail"), str):
             first = data["detail"].split(". ")[0].strip()
             data = {**data, "title": first if len(first) <= 80 else first[:77] + "..."}
@@ -78,7 +79,7 @@ class Resolution(_Strict):
 
 
 class Need(_Strict):
-    agent: str = Field(description="Id of the agent who should answer.")
+    agent: str = Field(description="Id of the expert or critic who should answer; not `chair` and not yourself.")
     question: str = Field(description="One specific question.")
 
 
@@ -310,7 +311,10 @@ def strict_json_schema(model: type[BaseModel]) -> dict[str, Any]:
         if "$ref" in node:
             target = walk(defs[node["$ref"].rsplit("/", 1)[-1]])
             return {**target, **{k: walk(v) for k, v in node.items() if k not in ("$ref", "title", "default")}}
-        out = {k: walk(v) for k, v in node.items() if k not in ("title", "default")}
+        out = {k: walk(v) for k, v in node.items() if k not in ("title", "default", "properties")}
+        if "properties" in node:
+            # Field names are data here, not schema keywords: a property called `title` must stay.
+            out["properties"] = {name: walk(sub) for name, sub in node["properties"].items()}
         if out.get("type") == "object" and "properties" in out:
             out["required"] = list(out["properties"])
             out["additionalProperties"] = False

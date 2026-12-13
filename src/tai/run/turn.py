@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from tai.bootstrap.pack import Pack
 from tai.bootstrap.roster import MAX_MAX_TOKENS
-from tai.inference import ChatRequest, InferenceProvider, InferenceResponseError, JsonSchema, Message
+from tai.inference import ChatRequest, InferenceAuthError, InferenceError, InferenceProvider, JsonSchema, Message
 from tai.orchestrator.phases import PhaseId
 from tai.run.context import build_user_message
 from tai.run.schema import ANSWER_STEP, message_model, step_spec, strict_json_schema
@@ -71,7 +71,7 @@ async def run_turn(
     ]
     roster_ids = {a.id for a in pack.roster.agents}
     record = TurnRecord(
-        n=len(state.turns) + 1, phase=phase, step=step, agent=agent_id, model=agent.model,
+        n=state.start_turn(), phase=phase, step=step, agent=agent_id, model=agent.model,
         status="failed", attempts=0, request_id=request_id, started=now(), finished=now(),
     )
     state.phase = phase
@@ -90,7 +90,9 @@ async def run_turn(
         )
         try:
             resp = await chat.complete(req)
-        except InferenceResponseError as e:
+        except InferenceAuthError:
+            raise
+        except InferenceError as e:  # bad completion, or rate limit / outage still failing after retries
             record.errors.append(f"attempt {attempt}: no usable completion: {e}")
             log.warning("t%03d %s attempt %d: %s", record.n, agent_id, attempt, e)
             continue

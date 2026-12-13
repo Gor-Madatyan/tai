@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from tai.api import pack
+from tai.api import pack, runs
 from tai.bootstrap import BootstrapConfig
 from tai.inference import InferenceProvider, create_provider
 
@@ -37,7 +37,10 @@ def create_app(
     app.state.provider = None
     # Global state: settings for the agent creator that runs on every pack push. Set in lifespan.
     app.state.bootstrap_config = None
+    # Global state: background tasks of runs in flight (kept so they are not garbage-collected).
+    app.state.runs = set()
     app.include_router(pack.router)
+    app.include_router(runs.router)
     return app
 
 
