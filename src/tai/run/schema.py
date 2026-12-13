@@ -168,7 +168,12 @@ class CitedClaim(_Strict):
 
 class _IssueBase(_Strict):
     title: str = Field(description="Short name of the problem.")
-    detail: str = Field(description="What is wrong and why it matters.")
+    detail: str = Field(
+        description=(
+            "What is wrong and why it matters. For an idea issue, name the figure or finding itself, "
+            "never a ledger, issue or agent id: the detail is printed in the verdict."
+        )
+    )
     severity: Severity = Field(description="blocking: the idea cannot go ahead unchanged while this stands.")
     about: IssueAbout = Field(
         description=(
@@ -237,7 +242,7 @@ class ConstraintCheck(_Strict):
             "in `number_ids`; missing data is `unknown`, never a fail."
         )
     )
-    evidence: str = Field(description="Why, citing the document.")
+    evidence: str = Field(description="Why, citing the document by name; ledger ids go in `number_ids`, not here.")
     number_ids: list[str]
 
 
@@ -315,7 +320,12 @@ class Moderation(_Strict):
 
 class FinalOpinion(_Strict):
     label: VerdictLabel = Field(description="The verdict you recommend.")
-    reasons: list[CitedClaim] = Field(description="Why, each backed by issues or numbers.")
+    reasons: list[CitedClaim] = Field(
+        description=(
+            "Why, each backed by idea issues or numbers. It is printed in the verdict: cite no record "
+            "issue, and keep ids in `issue_ids` and `number_ids`, never in the text."
+        )
+    )
 
 
 class FinalQuestion(_Strict):
@@ -442,7 +452,11 @@ PLAN_FIELD_MODELS: dict[str, tuple[Any, str]] = {
     "quality_checks": (list[QualityCheck], "Tests on the raw material, in process and on the finished product."),
     "packaging_format": (PackagingFormat, "The pack form and pack size."),
     "claims": (Claims, "What the label may claim and must avoid."),
-    "price_per_unit": (NumberRef, "The selling price per unit (per pack or per kg; say which in the unit)."),
+    "price_per_unit": (NumberRef, (
+        "The producer's selling price per unit, ex-works: what the producer is paid, not the shelf "
+        "price (per pack or per kg; say which in the unit). Set against shelf prices, allow for the "
+        "trade margin and say so in the explanation."
+    )),
     "competitor_prices": (CompetitorPrices, "Competitor prices from the data, or the gap when there are none."),
     "cost_per_unit": (NumberRef, "The full cost per unit, in the same unit as the price."),
     "capex": (NumberRef, "The investment the line needs."),
@@ -486,7 +500,8 @@ _PLAN_SCOPE = (
 # `gap` as "no gap" while the own price was missing, and the planner dropped four real prices.
 _PRICE_FIELDS = (
     " `competitor_prices` lists other products' prices from the data; the firm's own price is "
-    "`price_per_unit`. Its `gap` is null whenever prices are listed, and says nothing about the own price."
+    "`price_per_unit`, a producer (ex-works) price, not a shelf price. Its `gap` is null whenever prices "
+    "are listed, and says nothing about the own price."
 )
 
 

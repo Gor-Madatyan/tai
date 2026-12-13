@@ -1184,3 +1184,36 @@ def test_a_roster_made_for_another_contract_is_refused():
     with pytest.raises(PackError, match="bootstrap a new roster"):
         assemble_pack("test", pack.files, pack.team, pack.phases, old)
     assert assemble_pack("test", pack.files, pack.team, pack.phases, ROSTER).roster.contract == ROSTER_CONTRACT
+
+
+def test_public_fields_name_no_record_ids():
+    """Issue details, screen evidence and the critic's opinion reach verdict.json: no ledger,
+    issue or agent ids in their text, and the opinion cites no record issue (13.12)."""
+    from tai.run.lint import WORDING
+
+    ids = {a.id for a in ROSTER.agents}
+    state = RunState(run_id="t", pack_id="p", idea="x", idea_source="text")
+    state.issues += [_issue("I1", "blocking", "open"), _issue("I2", "minor", "open", about="record")]
+
+    def issue(detail, about="idea"):
+        msg = {"issues_opened": [{"title": "Whiteness unknown", "detail": detail, "severity": "minor", "about": about}]}
+        return state.check_message(msg, "raw_material", ids, TurnRules())
+
+    assert issue("Whiteness of the clay is not in the data.") == []
+    for bad in ("Whiteness t003.n1 is not in the data.", "Same problem as I1.", "The raw_material area gave no figure."):
+        errors = issue(bad)
+        assert len(errors) == 1 and errors[0].startswith(WORDING) and "issues_opened[0].detail" in errors[0]
+    assert issue("t003.n1 is cited twice.", about="record") == []  # record issues stay in the agent log
+
+    check = {"constraint": "EU REACH", "status": "unknown", "evidence": "See t002.n4.", "number_ids": []}
+    assert any("screen_check.checks[0].evidence" in e for e in state.check_message({"screen_check": {"checks": [check]}}, "raw_material", ids, TurnRules()))
+
+    def opinion(text, issue_ids):
+        msg = {"final_opinion": {"label": "valid_with_changes", "reasons": [{"text": text, "issue_ids": issue_ids, "number_ids": []}]}}
+        return state.check_message(msg, "critic", ids, TurnRules())
+
+    assert opinion("The whiteness test is still open.", ["I1"]) == []
+    assert any("record issues" in e for e in opinion("A number is cited twice.", ["I2"]))
+    assert any(e.startswith(WORDING) and "final_opinion.reasons[0].text" in e for e in opinion("I1 is still open.", ["I1"]))
+    # The own price is a producer price (user decision, 13.12).
+    assert "ex-works" in step_spec(PhaseId.PLAN, "critic_review", "critic").task

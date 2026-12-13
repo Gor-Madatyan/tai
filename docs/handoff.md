@@ -7,7 +7,7 @@ This handoff replaces the previous one (in git history: `0ff5c39:docs/handoff.md
 **Latest review, 13.12.2026.** [Making the harness deterministic and removing retries](harness-determinism.md) reviews A–G and the older optimization list. It verifies the 20 extra attempts and reproduces timing, status and output failures offline. The new target is zero automatic retries. **Its P0 fixes are done** (see [P0 fixes from the determinism review](#p0-fixes-from-the-determinism-review-1312)); its build steps are not. The user also approved labelled financial assumptions (proposal E). They are built together with typed plan fields (proposals A, C, D; see [Typed plan fields and labelled assumptions](#typed-plan-fields-and-labelled-assumptions-1312)), but take full effect only with a new roster (to-do 2).
 
 **Start here (next session).**
-- 13.12's work is on `speaking-model`: the output format and P0 fixes (`9637a2f`), typed plan fields and labelled assumptions, the one-page brief, the roster contract, the typed-plan smoke run and its fixes (`65c174b`); the money estimates and the fixes after their smoke run are not committed yet. `uv run pytest` gives 42 passing tests. Ask the user before each commit.
+- 13.12's work is on `main` (branch `speaking-model` was merged and deleted): the output format and P0 fixes (`9637a2f`), typed plan fields and labelled assumptions, the one-page brief, the roster contract, the typed-plan smoke run and its fixes (`65c174b`), the money estimates (`db6c915`) and the public-field validation (see [the last section](#public-field-validation-decisions-and-merge-1312)). `uv run pytest` gives 43 passing tests. Ask the user before each commit.
 - The latest runs are in `outputs/dev/money-1312/<input_id>/` (before them: `outputs/dev/typed-1312/`) (gitignored; `trace/state.json` has every turn, rejected replies in `TurnRecord.rejected`, and per-run logs `log-<id>.txt` sit one level up). See [Smoke run of the money estimates](#smoke-run-of-the-money-estimates-1312).
 - The current roster is `outputs/dev/money-1312/roster.json` (contract `2026-12-13.money-estimates`, smoke profile); the typed-plan roster and every older one are refused.
 - Money figures: the user decided (13.12) that an assumption may rest on general industry knowledge, labelled as such; built and smoke-run, see [Smoke run of the money estimates](#smoke-run-of-the-money-estimates-1312).
@@ -421,11 +421,11 @@ What it showed:
 
 1. **Implement the [retry-free harness plan](harness-determinism.md#implementation-order).** The P0 fixes are done. Next, in this order (agreed with the user, deadline-sized):
    - ~~Typed plan fields with one place for each cap (A, C, D).~~ Done: see [above](#typed-plan-fields-and-labelled-assumptions-1312).
-   - **Public-field validation:** no record ids in the critic's opinion or issue details.
+   - ~~**Public-field validation:** no record ids in the critic's opinion or issue details.~~ Done: see [below](#public-field-validation-decisions-and-merge-1312).
    - ~~`brief.md` on one page.~~ Done: at most 500 words, whole entries added round-robin, no "missing (missing)"; the five 13.12 runs re-render at 266–497 words (see [run-lifecycle.md](run-lifecycle.md#outputs)). A print-layout check is not done.
    - Drop the turn-level retry only once a smoke run shows about 0–1 retries per run. The typed-plan run gave 0–2 (4 in all, 2 of them length retries) and the money-estimates run 0–2 (5 in all, 3 of them null values, now addressed), so not yet. Keep a bounded HTTP retry for 429/503/timeouts on the free endpoint. Agree on the rest of the stricter delivery failure policy first.
-2. **Money estimates: follow-ups.** Built and smoke-run ([results](#smoke-run-of-the-money-estimates-1312)). Open: whether `price_per_unit` is a producer or a retail price should be stated in the field (P01 differs from B and P02); whether a plan-phase blocker such as A's CAPEX over the idea's limit should affect the label (today it cannot, because an estimate settles nothing; the brief shows it). Both are the user's decisions. The null-value hint is tested offline only.
-3. **Repeatability (item 5 of the proposal; waiting for the user).** Pass a fixed `seed` where the provider supports it, and add a script that runs one input twice and lists what differs (label, blocking issues, change types). The brief asks the report to explain the difference.
+2. **Money estimates: follow-ups.** _Decided 13.12: producer (ex-works) price, now in the field; a plan blocker does not affect the label. See [below](#public-field-validation-decisions-and-merge-1312)._ Built and smoke-run ([results](#smoke-run-of-the-money-estimates-1312)). Open: whether `price_per_unit` is a producer or a retail price should be stated in the field (P01 differs from B and P02); whether a plan-phase blocker such as A's CAPEX over the idea's limit should affect the label (today it cannot, because an estimate settles nothing; the brief shows it). Both are the user's decisions. The null-value hint is tested offline only.
+3. ~~**Repeatability (item 5 of the proposal; waiting for the user).**~~ _The user decided on 13.12 that no seed is needed._ Pass a fixed `seed` where the provider supports it, and add a script that runs one input twice and lists what differs (label, blocking issues, change types). The brief asks the report to explain the difference.
 4. **Code computes and checks numbers (item 4 of the proposal; not started, at the user's request).** Payback, price per kg and currency conversion by code; competitor prices read from the cited CSV rows; for each `fact`, a check that the value appears in the cited file.
 5. **README: how to add a new agent.** The brief requires it in the README; it is not written yet.
 6. **Cache check on the dev profile (needs the user's approval: paid API calls).**
@@ -433,8 +433,8 @@ What it showed:
    - Optional, if wall time is still too long: let code skip the chair's moderation after a turn that asked nothing, opened no blocking issue and changed no status. This changes the design (the chair would no longer see every turn as it happens), so it needs the user's decision.
 7. **Tune after the runs.** Revisit the caps (D5), the router threshold, the moderation prompt (length of the extra text), the word caps (the `Prose` rules in [schema.py](../src/tai/run/schema.py)) and the cache TTL. Check that the chair's notes name no agents to experts: rejected attempts show up in `TurnRecord.errors`.
 8. **Deliverable runs (another session).** Ideas A, B, C and P01–P09 with `--deliver`. Commit the four files in each `outputs/<input_id>/` (`agent_log.jsonl` is required by the brief); `trace/` is gitignored because `state.json` quotes the confidential `data/`. Which model profile to use is the user's decision.
-9. **CLAUDE.md wording.** "The orchestrator is code (a state machine)" holds again: code runs the phases, checks every chair decision and sets the label. Reword only if the user wants to mention the chair. **Waiting for the user's answer.**
-10. **Merge** branch `speaking-model` into `main` once the smoke run after to-do 1 looks right.
+9. ~~**CLAUDE.md wording.**~~ _Decided 13.12: no rewording._ "The orchestrator is code (a state machine)" holds again: code runs the phases, checks every chair decision and sets the label. Reword only if the user wants to mention the chair. **Waiting for the user's answer.**
+10. ~~**Merge** branch `speaking-model` into `main` once the smoke run after to-do 1 looks right.~~ _Merged on 13.12 at the user's request, before that smoke run._
 
 ## How to run
 
@@ -509,3 +509,29 @@ Appended at the end of the 13.12 session; the sections above are unchanged. Last
    - the dev-profile cache check (to-do 6, paid);
    - tuning (to-do 7);
    - a print-layout check of `brief.md`.
+
+## Public-field validation, decisions and merge (13.12)
+
+Appended after the session close above; the sections above are unchanged except for strike-throughs in the to-do list and the first "Start here" line.
+
+**User decisions (13.12):**
+- `price_per_unit` is a **producer (ex-works) price**, not a shelf price. The field description says so, and the critic's review, `revise` and `critic_rereview` repeat it (`_PRICE_FIELDS` in [schema.py](../src/tai/run/schema.py)). Set against shelf prices, the planner allows for the trade margin and says so in the explanation.
+- A plan-phase blocker (such as A's CAPEX estimate over the idea's limit) **does not affect the label**. No change: the brief already shows it under "Open in the plan".
+- **No seed** for repeatability (to-do 3 closed).
+- **No CLAUDE.md rewording** (to-do 9 closed).
+
+**Public-field validation (to-do 1, built, no harness run):** text that reaches `verdict.json` names no internal ids, and the critic's opinion cites no record issue.
+- The title and detail of an idea issue, a screen check's `evidence` and the texts of the critic's final opinion get the internal-id check (`lint.id_problems`: ledger, issue, question and expert ids). Problems are `wording:` problems, so on the last attempt they are accepted and kept in `TurnRecord.warnings`.
+- A record issue's text may still name the number it is about, because record issues stay in the agent log.
+- The critic's final opinion citing a record issue is rejected, as the chair's decision already was.
+- The schema descriptions of `detail`, `evidence` and `final_opinion.reasons` tell the model this up front. No roster change is needed (`ROSTER_CONTRACT` unchanged).
+- Test: `test_public_fields_name_no_record_ids`; `uv run pytest` gives 43 passing tests.
+- **Replayed on the saved money-estimates runs** (`outputs/dev/money-1312/`): 22 of 93 idea issues name ids in their title or detail (A 9, B 5, P01 7, P02 1, C 0; 41 ledger ids, 18 expert ids, 3 issue ids), and the critic's opinion cited record issues in B (6) and P02 (1). No opinion text named an id. So the next run will likely show new first-attempt rejections until the model follows the descriptions; watch the retry count.
+
+**Merge:** `speaking-model` was merged into `main` (fast-forward), the branch was deleted, and `main` was pushed.
+
+**Left to do, in order:**
+1. **One more smoke run (needs the user's approval).** It checks the null-value hint, the producer price and the new id checks, and measures retries. Drop the turn-level retry only if it shows about 0–1 per run (to-do 1).
+2. **README: how to add a new agent** (to-do 5).
+3. **Deliverable runs** of A, B, C and P01–P09 with `--deliver`, on a profile the user chooses (to-do 8; needs approval).
+4. **Optional:** code computes and checks numbers (to-do 4), the dev-profile cache check (to-do 6, paid), tuning (to-do 7), a print-layout check of `brief.md`.

@@ -254,3 +254,5 @@ For the older [optimization list](harness-optimization.md), implement measuremen
   - dropping the turn-level retry, which waits until a run shows 0–1 retries.
 
 See [handoff.md](handoff.md#session-close-1312-what-is-done-what-is-left).
+
+**Update (13.12, after session close):** public-field validation is built: idea-issue titles and details, screen evidence and the critic's opinion name no internal ids, and the opinion cites no record issue. The work is merged into `main`. Still open: dropping the turn-level retry. See [handoff.md](handoff.md#public-field-validation-decisions-and-merge-1312).

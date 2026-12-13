@@ -30,7 +30,7 @@ from tai.orchestrator.phases import (
     PhaseSettings,
     VerdictLabel,
 )
-from tai.run.lint import lint
+from tai.run.lint import id_problems, lint
 from tai.orchestrator.phases import PLAN_FIELDS
 from tai.run.schema import (
     CHAIR_SELF,
@@ -435,6 +435,9 @@ class RunState(BaseModel):
             target = i.get("against_agent")
             if target is not None and (target not in roster_ids or target == CHAIR_ID):
                 errors.append(f"issue {i['title']!r}: against_agent {target!r} is not an expert or the critic")
+        # Texts that reach verdict.json and brief.md name no internal ids (see _public_errors).
+        public = roster_ids - {CHAIR_ID, CRITIC_ID}
+        errors += self._public_errors(msg, public)
         for u in msg.get("issue_updates", []):
             errors += self._update_errors(u, agent, role, rules, own)
 
@@ -512,6 +515,29 @@ class RunState(BaseModel):
         if (section := msg.get("section")) is not None:
             errors += self._section_errors(section, rules, own)
         return errors + self._prose_errors(msg, own, banned)
+
+    def _public_errors(self, msg: dict[str, Any], public: set[str]) -> list[str]:
+        """Public fields with no word rule of their own: the title and detail of an idea issue,
+        the evidence of a screen check and the critic's final opinion all reach verdict.json, so
+        they name no ledger, issue, question or agent ids (those stay in the id lists and the agent
+        log). Record issues stay out of the verdict, so their texts may name the number they are
+        about, and the critic's opinion may not cite them."""
+        errors: list[str] = []
+        for k, i in enumerate(msg.get("issues_opened", [])):
+            if i.get("about", "idea") == "idea":
+                for f in ("title", "detail"):
+                    errors += id_problems(i[f], f"issues_opened[{k}].{f}", public)
+        if (check := msg.get("screen_check")) is not None:
+            for k, c in enumerate(check["checks"]):
+                errors += id_problems(c["evidence"], f"screen_check.checks[{k}].evidence", public)
+        if (opinion := msg.get("final_opinion")) is not None:
+            record = sorted({x for r in opinion["reasons"] for x in r["issue_ids"]
+                             if (i := self.issue(x)) is not None and i.about == "record"}, key=_issue_key)
+            if record:
+                errors.append(f"final_opinion: {record} are record issues; they stay out of the verdict, so leave them out of your opinion")
+            for k, r in enumerate(opinion["reasons"]):
+                errors += id_problems(r["text"], f"final_opinion.reasons[{k}].text", public)
+        return errors
 
     def _update_errors(
         self, u: dict[str, Any], agent: str, role: str, rules: TurnRules, own: dict[str, dict[str, Any]]

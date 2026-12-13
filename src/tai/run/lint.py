@@ -71,13 +71,7 @@ def lint(
         problems.append(
             f"{WORDING}{where} uses the verdict word {m.group(0)!r}; code sets the label, so state the finding only"
         )
-    ids = sorted(set(_INTERNAL_IDS.findall(text)))
-    ids += sorted(a for a in set(banned_ids) if re.search(rf"\b{re.escape(a)}\b", text))
-    if ids:
-        problems.append(
-            f"{WORDING}{where} names {ids} in the text; cite issues and numbers in `issue_ids` and "
-            "`number_ids`, and speak of findings, not of agents"
-        )
+    problems += id_problems(text, where, banned_ids)
     if hedges and (m := _HEDGES.search(text)):
         problems.append(f"{WORDING}{where} hedges with {m.group(0)!r}; state what the record shows, or leave it out")
     if _CYRILLIC.search(text):
@@ -91,6 +85,20 @@ def lint(
                 "number (`number_ids`) or leave the figure out"
             )
     return problems
+
+
+def id_problems(text: str, where: str, banned_ids: Iterable[str] = ()) -> list[str]:
+    """The internal-id check alone, for public texts with no word rule of their own (issue
+    titles and details, screen evidence, the critic's opinion): ledger, issue, question and
+    agent ids belong in the id lists and the agent log, never in text a reader sees."""
+    ids = sorted(set(_INTERNAL_IDS.findall(text or "")))
+    ids += sorted(a for a in set(banned_ids) if re.search(rf"\b{re.escape(a)}\b", text or ""))
+    if not ids:
+        return []
+    return [
+        f"{WORDING}{where} names {ids} in the text; cite issues and numbers in `issue_ids` and "
+        "`number_ids` (or name the figure or finding itself), and speak of findings, not of agents"
+    ]
 
 
 def _quantities(text: str) -> list[str]:
