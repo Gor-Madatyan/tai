@@ -13,9 +13,15 @@ from pydantic import BaseModel
 
 from tai.bootstrap.config import BootstrapConfig
 from tai.bootstrap.creator import create_roster
-from tai.bootstrap.roster import Roster, TeamHints, parse_team_hints
+from tai.bootstrap.roster import AgentSpec, Roster, TeamHints, parse_team_hints
 from tai.inference import InferenceProvider
-from tai.orchestrator.phases import BUILTIN_IDS, BUILTIN_PHASES, PhaseSettings, parse_phase_settings
+from tai.orchestrator.phases import (
+    BUILTIN_IDS,
+    BUILTIN_PHASES,
+    PhaseId,
+    PhaseSettings,
+    parse_phase_settings,
+)
 
 PACK_ENTRY = "pack.yaml"
 
@@ -92,9 +98,19 @@ def assemble_pack(
     missing = [b for b in BUILTIN_IDS if b not in {a.id for a in roster.agents}]
     if missing:
         raise PackError(f"roster has no {missing}")
-    roster = roster.model_copy(update={"agents": [
-        a.model_copy(update={"phases": list(BUILTIN_PHASES[a.id])}) if a.id in BUILTIN_IDS else a for a in roster.agents
-    ]})
+    unknown = sorted({o for o in phases.plan.owners.values() if o not in {a.id for a in roster.agents}})
+    if unknown:
+        raise PackError(f"phases.plan.owners names {unknown}, which are not in the roster")
+    owners = set(phases.plan.owners.values())
+
+    def fixed(a: AgentSpec) -> AgentSpec:
+        if a.id in BUILTIN_IDS:
+            return a.model_copy(update={"phases": list(BUILTIN_PHASES[a.id])})
+        if a.id in owners and PhaseId.PLAN not in a.phases:  # an owner of plan fields always plans
+            return a.model_copy(update={"phases": [*a.phases, PhaseId.PLAN]})
+        return a
+
+    roster = roster.model_copy(update={"agents": [fixed(a) for a in roster.agents]})
     return Pack(
         pack_id=pack_hash(files),
         name=name,

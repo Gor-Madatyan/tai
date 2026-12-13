@@ -4,24 +4,31 @@
                       +--(confirmed fail)--> verdict  +--(not_valid)--> end
 
 The phase order comes from `next_phase`; this module runs the turns inside each phase (see
-docs/speaking-model.md). No two turns run at once, except the screen checks (`screen.parallel`,
-on by default) and the debaters' answers to the chair's final question: both are independent.
+docs/speaking-model.md). No two turns run at once, except the debaters' answers to the chair's
+final question, which change no issue, and the screen checks when the pack sets `screen.parallel`.
 
     intake:  chair normalize
-    screen:  chair open -> screeners' checks (concurrent, or in creator order) -> critic review
-             -> a confirmed fail: verdict, with the label fixed at not_valid by code
+    screen:  chair open -> screeners' checks (in creator order, or concurrent) -> critic review
+             -> a confirmed fail: verdict, with the label fixed at not_valid by code. Code derives
+             each screener's result: any check with status fail fails it
     debate:  chair open; for each pass: each expert in creator order (minus skipped ones) speaks,
              then the chair moderates; a question to the chair is routed (decision model, else the
              chair), answered, delivered, and the asker continues; the chair's `next` may call the
              critic, skip an expert or end the phase
-    verdict: critic final opinion -> chair final question (optional) -> experts answer (concurrently)
-             -> chair decides the label and every expert's position
-    plan:    chair open -> drafts in order, with moderation -> critic review (+ moderation)
-             -> revise (planners with open plan issues) -> critic re-review -> chair assemble
+    verdict: critic final opinion (settles the issue statuses) -> chair final question (optional)
+             -> experts answer (concurrently; no issue changes) -> code sets the label from the issue list
+             -> chair writes the reasons, changes and every expert's position
+    plan:    chair open -> drafts in order (each planner fills the plan fields it owns), with
+             moderation -> critic review (+ moderation) -> revise (planners with open plan
+             issues) -> critic re-review -> chair summary; code assembles plan.json. Issues from
+             before the plan are settled: their statuses no longer change
 
 A chair turn that fails fails the run (RunFailed). An expert or critic turn that fails, or hits a
-cap, is logged in `state.events` and skipped. The state is kept in memory and saved to
-`<run_dir>/state.json` once, when the run ends or fails.
+cap, is logged in `state.events` and skipped, with two exceptions that also fail the run: a
+planner that owns plan fields and delivers no section, and a plan that leaves a blocking issue
+standing under a `valid` verdict (the label computed at the end must equal the published one). The state is kept in memory and saved to
+`<trace_dir>/state.json` once, when the run ends or fails; agent_log.jsonl and brief.md are
+written then too (see tai.run.outputs).
 """
 
 import asyncio
@@ -32,11 +39,31 @@ from typing import Any
 
 from tai.bootstrap.pack import Pack
 from tai.inference import InferenceProvider
-from tai.orchestrator.phases import BUILTIN_IDS, CHAIR_ID, CRITIC_ID, PhaseId, next_phase
-from tai.run.outputs import write_plan, write_verdict
+from tai.orchestrator.phases import (
+    BUILTIN_IDS,
+    CHAIR_ID,
+    CRITIC_ID,
+    PhaseId,
+    next_phase,
+)
+from tai.run.outputs import (
+    VERDICT_FILE,
+    derive_input_id,
+    write_agent_log,
+    write_brief,
+    write_plan,
+    write_verdict,
+)
 from tai.run.router import CHAIR_OPTION, Router
 from tai.run.schema import ANSWER_STEP, CHAIR_SELF, MODERATE_STEP, OPEN_STEP
-from tai.run.state import CapReached, InboxItem, Question, RunState, TurnRecord, TurnRules
+from tai.run.state import (
+    CapReached,
+    InboxItem,
+    Question,
+    RunState,
+    TurnRecord,
+    TurnRules,
+)
 from tai.run.turn import TurnFailed, run_turn
 
 log = logging.getLogger(__name__)
@@ -149,7 +176,11 @@ class _Run:
         unused_next = in_chain or ctx.ignore_next
         needs_route = pending is not None and pending.to_agent is None
         targets = self.route_targets(phase, ctx, pending) if pending is not None else []
-        experts = [a for a in ctx.order if a not in ctx.skipped]
+        # Only an expert that has spoken in this phase may be skipped (in the plan: has drafted).
+        experts = [
+            a for a in ctx.order
+            if a not in ctx.skipped and (not ctx.require_openings or state.ok_turns(phase, a) > 0)
+        ]
         if unused_next:  # `next` is ignored (until the question chain ends), so do not police it
             rules = TurnRules(skippable=frozenset(ctx.order), can_call_critic=True)
         else:
@@ -200,6 +231,8 @@ class _Run:
             lines.append("end_phase is allowed now.")
         if not rules.can_call_critic:
             lines.append("call_critic is not available now.")
+        if not unused_next:
+            lines.append(f"skip_agent may name: {', '.join(f'`{a}`' for a in experts) or 'nobody now'}.")
 
         rec = await self.turn(CHAIR_ID, phase, MODERATE_STEP, rules=rules, extra="\n".join(lines))
         assert rec is not None and rec.message is not None
@@ -310,7 +343,11 @@ class _Run:
         else:
             records = [await self.turn(a, phase, "checks") for a in order]
         checks = {a: r for a, r in zip(order, records, strict=True) if r is not None and r.message is not None}
-        failing = {a: r.message["screen_check"] for a, r in checks.items() if r.message["screen_check"]["result"] == "fail"}
+        # The result is derived here, never taken from the model: any failed check fails the screener.
+        failing = {
+            a: r.message["screen_check"] for a, r in checks.items()
+            if any(c["status"] == "fail" for c in r.message["screen_check"]["checks"])
+        }
         names = ", ".join(f"`{a}`" for a in failing)
         review = await self.turn(
             CRITIC_ID, phase, "critic_review", rules=TurnRules(fail_agents=frozenset(failing)),
@@ -337,6 +374,7 @@ class _Run:
             await self.open_phase(phase, ctx.order)
             for p in range(1, passes + 1):
                 ctx.pass_no = p
+                self.state.debate_passes = p
                 step = "openings" if p == 1 else "rounds"
                 for a in ctx.order:
                     if ctx.ended:
@@ -370,12 +408,13 @@ class _Run:
 
     async def _explain_screen_fail(self) -> None:
         state = self.state
-        state.verdict_label, state.verdict_method = "not_valid", "screen_fail"
+        state.verdict_label, state.verdict_method = state.computed_label(), "screen_fail"
         lines = [f"- `{f['agent']}`: {f['critic_reason']}" for f in state.screen_fails]
-        extra = "The verdict fixed by code is `not_valid`. There was no debate.\nConfirmed fails:\n" + "\n".join(lines)
+        extra = f"The verdict set by code is `{state.verdict_label}`. There was no debate.\nConfirmed fails:\n" + "\n".join(lines)
         record = await self.turn(CHAIR_ID, PhaseId.VERDICT, "explain", extra=extra)
         assert record is not None and record.message is not None
-        state.outputs.append(write_verdict(state, self.run_dir, explanation=record.message["explanation"]).name)
+        explanation = record.message["explanation"]
+        state.outputs.append(write_verdict(state, self.run_dir, self.pack.roster, explanation=explanation).name)
 
     async def _decide(self) -> None:
         phase, state = PhaseId.VERDICT, self.state
@@ -383,7 +422,11 @@ class _Run:
         if not debaters:
             raise self.fail("the debate produced no expert turn")
         names = ", ".join(f"`{a}`" for a in debaters)
-        opinion = await self.turn(CRITIC_ID, phase, "critic_final", extra=f"Debate experts: {names}.")
+        to_settle = [i.id for i in state.issues if i.about == "idea" and i.status in ("answered", "infeasible")]
+        opinion = await self.turn(
+            CRITIC_ID, phase, "critic_final",
+            extra=f"Debate experts: {names}.\nIssues to settle (answered or infeasible): {', '.join(to_settle) or 'none'}.",
+        )
         if opinion is not None and opinion.message is not None:
             state.critic_opinion = opinion.message["final_opinion"]
         fq = await self.turn(CHAIR_ID, phase, "final_question", extra=f"Debate experts who would answer, in order: {names}.")
@@ -399,22 +442,64 @@ class _Run:
                 self.event(f"verdict: no room for {a}'s final answer")
             for a in answering:
                 state.send(a, InboxItem(kind="note", turn=fq.n, text=f"Final question: {question}"))
-            await asyncio.gather(*(self.turn(a, phase, "final_answer") for a in answering))
-        issues = "\n".join(
-            f"- {i.id} [{i.severity}, {i.status}] against `{i.against_agent}`: {i.title}" for i in state.issues
-        ) or "(none)"
-        recommended = f"The critic recommends `{state.critic_opinion['label']}`." if state.critic_opinion else "The critic gave no final opinion."
-        extra = f"Debate experts (give one position for each): {names}.\n{recommended}\nAll issues now:\n{issues}"
-        record = await self.turn(CHAIR_ID, phase, "decide", rules=TurnRules(positions_for=frozenset(debaters)), extra=extra)
+            # After the critic's final review nobody may mark an issue infeasible: it would be unreviewed.
+            await asyncio.gather(*(
+                self.turn(a, phase, "final_answer", rules=TurnRules(allow_infeasible=False)) for a in answering
+            ))
+        # The label follows from the issue list; the chair only writes the texts around it.
+        state.verdict_label, state.verdict_method = state.computed_label(), "chair"
+        record = await self.turn(
+            CHAIR_ID, phase, "decide", rules=TurnRules(positions_for=frozenset(debaters)), extra=self.decide_extra(names),
+        )
         assert record is not None and record.message is not None
         decision = record.message["decision"]
-        state.verdict_label, state.verdict_method = decision["label"], "chair"
-        state.outputs.append(write_verdict(state, self.run_dir, decision=decision).name)
+        state.outputs.append(write_verdict(state, self.run_dir, self.pack.roster, decision=decision).name)
+
+    def decide_extra(self, names: str) -> str:
+        state, label = self.state, self.state.verdict_label
+
+        def ids(issues: list[Any]) -> str:
+            return ", ".join(i.id for i in issues) or "none"
+
+        infeasible = state.idea_issues("blocking", ("infeasible",))
+        blocking = state.idea_issues("blocking", ("open", "answered", "data_gap"))
+        minor = state.idea_issues("minor", ("open", "answered", "data_gap"))
+        rule = {
+            "not_valid": "a blocking issue is marked infeasible: the cited facts show no change can fix it",
+            "valid_with_changes": "blocking issues still stand that a change, test, quote or figure could settle",
+            "valid": "no blocking issue stands",
+        }[label]
+        lines = [
+            f"The verdict set by code is `{label}`: {rule}. Do not name it in any text.",
+            f"Debate experts (give one position for each): {names}.",
+        ]
+        if label == "not_valid":
+            lines.append(f"Issues your reasons must cite, together: {ids(infeasible)}. `changes` stays empty.")
+        elif label == "valid_with_changes":
+            lines.append(f"Issues your reasons must cite, together: {ids(blocking)}.")
+            lines.append(f"Standing blocking issues your changes must cite, together: {ids(blocking)}.")
+            lines.append(f"Standing minor issues your changes may also cite: {ids(minor)}.")
+        else:
+            lines.append("`changes` stays empty; the reasons say why the idea holds, citing numbers or settled issues.")
+        recommended = f"The critic recommends `{state.critic_opinion['label']}`." if state.critic_opinion else "The critic gave no final opinion."
+        issues = "\n".join(
+            f"- {i.id} [{i.severity}, {i.status}] against `{i.against_agent}`: {i.title}"
+            for i in state.issues if i.about == "idea"
+        ) or "(none)"
+        return "\n".join(lines) + f"\n{recommended}\nIssues about the idea now:\n{issues}"
 
     async def plan(self) -> None:
         phase, state = PhaseId.PLAN, self.state
-        order = self.experts(phase)
-        ctx = _Ctx(phase, order=order, can_call_critic=False)
+        owners = self.settings.plan.owners
+        order = [a for a in self.experts(phase) if self.settings.plan.fields_of(a)]
+        for a in self.experts(phase):
+            if a not in order:
+                self.event(f"plan: {a} owns no plan field (pack.yaml phases.plan.owners); it does not draft")
+        if not order:
+            self.event("plan: no planner owns a plan field; no plan written")
+            return
+        # require_openings: the chair cannot end the drafting or skip a planner before it has drafted.
+        ctx = _Ctx(phase, order=order, can_call_critic=False, require_openings=True)
         sections: dict[str, dict[str, Any]] = {}
         try:
             await self.open_phase(phase, order)
@@ -426,13 +511,14 @@ class _Run:
                     break
                 if a in ctx.skipped or self.left(phase, a) <= 0:
                     continue
-                rec, mod = await self.speak(a, ctx, "drafts", ask=True)
+                fields = ", ".join(f"`{f}`" for f in self.settings.plan.fields_of(a))
+                rec, mod = await self.speak(a, ctx, "drafts", ask=True, extra=f"Your plan fields: {fields}.")
                 if rec is not None and rec.message is not None and "section" in rec.message:
                     sections[a] = rec.message["section"]
                 await self.apply_next(ctx, mod, "critic_review")
-            if not sections:
-                self.event("plan: no planner produced a section; no plan written")
-                return
+            if lost := [a for a in order if a not in sections]:
+                fields = ", ".join(f for a in lost for f in self.settings.plan.fields_of(a))
+                raise self.fail(f"plan: no section from {lost}, who own {fields}; no plan written")
             if self.room(phase, 1 + PLAN_CLOSING_TURNS):
                 review = _Ctx(phase, order=order, can_call_critic=False, ignore_next=True)
                 await self.speak(CRITIC_ID, review, "critic_review", ask=False)
@@ -460,28 +546,44 @@ class _Run:
                 names = ", ".join(f"`{a}`" for a in dict.fromkeys(revised))
                 await self.turn(CRITIC_ID, phase, "critic_rereview", extra=f"Revised sections: {names}.")
         except _PhaseCapped as e:
-            self.event(f"plan: the phase cap stopped the plan before it was assembled: {e}")
+            self.event(f"plan: the phase cap stopped the plan before the summary: {e}")
+            state.outputs.append(write_plan(state, self.run_dir, sections, owners, None).name)
             return
-        ids = ", ".join(f"`{a}`" for a in sections)
+        delivered = ", ".join(f"`{f}`" for f in owners if owners[f] in sections) or "none"
+        outline: dict[str, Any] | None = None
         try:
-            outline = await self.turn(
-                CHAIR_ID, phase, "assemble", rules=TurnRules(section_agents=frozenset(sections)),
-                extra=f"Agents with a section: {ids}. `section_order` may only name these.",
-            )
+            rec = await self.turn(CHAIR_ID, phase, "assemble", extra=f"Plan fields delivered: {delivered}.")
+            assert rec is not None and rec.message is not None
+            outline = rec.message["plan"]
         except _PhaseCapped as e:
-            self.event(f"plan: no room to assemble the plan: {e}")
-            return
-        assert outline is not None and outline.message is not None
-        state.outputs.append(write_plan(state, outline.message["plan"], sections, self.run_dir).name)
+            self.event(f"plan: no room for the plan summary: {e}")
+        state.outputs.append(write_plan(state, self.run_dir, sections, owners, outline).name)
+
+    def check_label(self) -> None:
+        """The published label must still follow from the issue list at the end of the run. Issues
+        from before the plan are settled, so only a blocking issue the plan opened and left standing
+        can change it, and only under a `valid` verdict."""
+        state = self.state
+        if state.verdict_label is not None and (now := state.computed_label()) != state.verdict_label:
+            standing = [i.id for i in state.idea_issues("blocking", ("open", "answered", "data_gap", "infeasible")) if i.phase == PhaseId.PLAN]
+            raise self.fail(
+                f"the label computed at the end ({now}) differs from the published one ({state.verdict_label}): "
+                f"the plan left blocking issues {standing} standing"
+            )
 
 
 async def run_idea(
-    provider: InferenceProvider, pack: Pack, state: RunState, run_dir: Path, *, router: Router | None = None
+    provider: InferenceProvider, pack: Pack, state: RunState, run_dir: Path, *,
+    router: Router | None = None, trace_dir: Path | None = None,
 ) -> RunState:
-    """Run a new idea (a fresh `state`) to the end. The state stays in memory; `run_dir/state.json`
-    is written once, at the end or on failure, next to verdict.json (and plan.json when there is
-    a plan). `router` routes questions with a decision model; None: the chair always routes.
-    Raises RunFailed when the run cannot go on (the state says why)."""
+    """Run a new idea (a fresh `state`) to the end. verdict.json (and plan.json when there is a
+    plan), agent_log.jsonl and brief.md go to `run_dir`; state.json, which quotes the data, goes to
+    `trace_dir` (default: `run_dir`), once, at the end or on failure. `router` routes questions
+    with a decision model; None: the chair always routes. Raises RunFailed when the run cannot go
+    on (the state says why)."""
+    trace_dir = trace_dir or run_dir
+    if not state.input_id:
+        state.input_id = derive_input_id(state.idea_source)
     run = _Run(provider, pack, state, run_dir, router)
     phase: PhaseId | None = PhaseId.INTAKE
     screen_failed = False
@@ -500,13 +602,22 @@ async def run_idea(
                 case PhaseId.PLAN:
                     await run.plan()
             phase = next_phase(phase, screen_failed=screen_failed, verdict=state.verdict_label)
+        run.check_label()
     except RunFailed:
-        state.save(run_dir)
+        _finish(state, run_dir, trace_dir)
         raise
     except Exception as e:
         failure = run.fail(f"{type(e).__name__}: {e}")
-        state.save(run_dir)
+        _finish(state, run_dir, trace_dir)
         raise failure from e
     state.status = "done"
-    state.save(run_dir)
+    _finish(state, run_dir, trace_dir)
     return state
+
+
+def _finish(state: RunState, run_dir: Path, trace_dir: Path) -> None:
+    """The log of every message, the one-page brief (when there is a verdict) and the state."""
+    state.outputs.append(write_agent_log(state, run_dir).name)
+    if (run_dir / VERDICT_FILE).exists() and VERDICT_FILE in state.outputs:
+        state.outputs.append(write_brief(state, run_dir).name)
+    state.save(trace_dir)

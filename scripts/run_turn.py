@@ -56,6 +56,14 @@ def resolve_idea(arg: str, files: dict[str, str]) -> tuple[str, str]:
     return arg, "text"
 
 
+def input_ref(source: str) -> str:
+    """Where the input is in the pack, for facts read from it (RunState.input_ref): a profile's
+    path, or the samples file and the idea's name. Empty for text typed by a person."""
+    if m := re.fullmatch(r"sample:([A-Z])", source):
+        return f"{SAMPLES_FILE}, Idea {m.group(1)}"
+    return source if source.startswith("data/") else ""
+
+
 def load_roster(path: Path) -> Roster:
     doc = json.loads(path.read_text(encoding="utf-8"))
     return Roster.model_validate(doc.get("roster", doc))
@@ -104,7 +112,7 @@ async def main() -> int:
             slug = re.sub(r"[^a-z0-9]+", "-", source.rsplit("/", 1)[-1].lower()).strip("-")[:30]
             run_id = f"{datetime.now():%Y%m%d-%H%M%S}-{slug}"
             run_dir = args.out / run_id
-            state = RunState(run_id=run_id, pack_id=pack.pack_id, idea=idea, idea_source=source)
+            state = RunState(run_id=run_id, pack_id=pack.pack_id, idea=idea, idea_source=source, input_ref=input_ref(source))
 
         question = state.question(args.question) if args.question else None
         try:

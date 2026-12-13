@@ -31,12 +31,23 @@ from tai.inference import (
 from tai.orchestrator.phases import PhaseId, PhaseSettings
 from tai.run import Router, RunFailed, RunState, run_idea
 from tai.run.outputs import BareNumberError, check_no_bare_numbers
-from tai.run.schema import message_model, step_spec, strict_json_schema, with_issue_targets
-from tai.run.state import Issue, TurnRecord, TurnRules
+from tai.run.schema import (
+    message_model,
+    step_spec,
+    strict_json_schema,
+    with_issue_targets,
+)
+from tai.run.state import Issue, LedgerNumber, TurnRecord, TurnRules
 
 Scenario = Callable[[str, str, str, str, dict[str, Any]], Any]
 S, D, V, P = PhaseId.SCREEN, PhaseId.DEBATE, PhaseId.VERDICT, PhaseId.PLAN
 EXPERTS = ("raw_material", "regulatory", "market_pricing", "unit_economics")
+OWNERS = {
+    "process_steps": "raw_material", "equipment": "raw_material", "capacity_target": "raw_material",
+    "quality_checks": "raw_material", "packaging_format": "market_pricing", "claims": "market_pricing",
+    "price_per_unit": "market_pricing", "competitor_prices": "market_pricing", "cost_per_unit": "unit_economics",
+    "capex": "unit_economics", "payback_months": "unit_economics",
+}
 
 
 def minimal(schema: dict[str, Any]) -> Any:
@@ -160,6 +171,7 @@ ROSTER = Roster(
 
 
 def make_pack(**settings: Any) -> Pack:
+    settings.setdefault("plan", {}).setdefault("owners", OWNERS)
     return Pack(
         pack_id="sha256:test", name="test", files={"pack.yaml": "name: test", "data/notes.md": "Our clay is grey."},
         team=TeamHints(), phases=PhaseSettings.model_validate(settings), roster=ROSTER,
@@ -167,7 +179,20 @@ def make_pack(**settings: Any) -> Pack:
 
 
 def number(id: str, value: float, label: str = "Fe2O3 content") -> dict[str, Any]:
-    return {"id": id, "label": label, "value": value, "unit": "%", "kind": "fact", "source": "data/notes.md"}
+    return {"id": id, "label": label, "value": value, "unit": "%", "kind": "fact", "source": "data/notes.md", "explanation": ""}
+
+
+def _set_number_refs(node: Any, ref: str) -> None:
+    """Point every single-number field of a plan section at `ref`."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k == "number_id":
+                node[k] = ref
+            else:
+                _set_number_refs(v, ref)
+    elif isinstance(node, list):
+        for x in node:
+            _set_number_refs(x, ref)
 
 
 def run(scenario: Scenario, tmp_path: Path, *, pick=None, router: bool = True, **settings: Any) -> tuple[RunState, FakeProvider]:
@@ -196,21 +221,31 @@ def common(phase: str, step: str, agent: str, user: str, r: dict[str, Any]) -> N
     if step == "answer":
         r["answer"]["question_id"] = re.search(r"## Question (Q\d+)", user).group(1)
     if step == "decide":
-        r["decision"]["label"] = "not_valid"
-        r["decision"]["reasons"] = [{"text": "weak", "issue_ids": [], "number_ids": [next(iter(_ledger(user)), "t001.n1")]}]
+        must = _issue_list(user, "Issues your reasons must cite, together:")
+        r["decision"]["reasons"] = [{"finding": "The record shows a gap.", "issue_ids": must, "number_ids": [next(iter(_ledger(user)), "t001.n1")]}]
+        changes = _issue_list(user, "Standing blocking issues your changes must cite, together:")
+        r["decision"]["changes"] = [{"type": "lab_test", "action": "Run the test.", "issue_ids": changes, "number_ids": []}] if changes else []
         r["decision"]["positions"] = [
-            {"agent": a, "stance": "conditional", "text": "-", "issue_ids": [], "number_ids": []}
+            {"agent": a, "stance": "valid_with_changes", "statement": "Holds with the tests.", "issue_ids": [], "number_ids": []}
             for a in ids_in(user, "Debate experts (give one position for each):")
         ]
-    if step == "assemble":
-        r["plan"]["section_order"] = ids_in(user, "Agents with a section:")
+    if step in ("drafts", "revise"):
+        r["numbers"] = [number("p1", 1.0, f"{agent} plan figure")]
+        _set_number_refs(r["section"], "p1")
     if step == "normalize":
         r["numbers"] = [number("n1", 2.0, "budget")]
         r["brief"]["number_ids"] = ["n1"]
+    if step == "checks":
+        r["screen_check"]["checks"] = [{"constraint": "colour", "status": "pass", "evidence": "ok", "number_ids": []}]
 
 
 def _ledger(text: str) -> list[str]:
     return re.findall(r"\bt\d{3}\.n\d+\b", text)
+
+
+def _issue_list(text: str, line_start: str) -> list[str]:
+    line = next((x for x in text.splitlines() if x.startswith(line_start)), "")
+    return re.findall(r"\bI\d+\b", line)
 
 
 def first_attempts(provider: FakeProvider, agent: str | None = None) -> list[Call]:
@@ -222,14 +257,19 @@ def first_attempts(provider: FakeProvider, agent: str | None = None) -> list[Cal
 
 def screen_fail(phase, step, agent, user, r):
     if step == "checks" and agent == "raw_material":
-        r["numbers"] = [number("n1", 4.5)]
-        r["screen_check"] = {"result": "fail", "checks": [
+        whiteness = {**number("n2", None, "Whiteness"), "kind": "missing", "explanation": "a whiteness test"}
+        r["numbers"] = [number("n1", 4.5), whiteness]
+        r["screen_check"] = {"checks": [
             {"constraint": "snow-white colour", "status": "fail", "evidence": "Fe2O3 too high", "number_ids": ["n1"]}]}
     if step == "critic_review" and phase == "screen":
         r["fail_reviews"] = [{"agent": "raw_material", "confirmed": True, "reason": "Fe2O3 rules out white"}]
     if step == "explain":
         ledger = re.search(r"- (t\d{3}\.n1): Fe2O3", user).group(1)
-        r["explanation"]["reasons"] = [{"text": "Fe2O3 too high for a white product", "number_ids": [ledger]}]
+        missing = re.search(r"- (t\d{3}\.n2): Whiteness", user).group(1)
+        r["explanation"]["reasons"] = [
+            {"finding": "Fe2O3 too high for a white product", "issue_ids": [], "number_ids": [ledger]},
+            {"finding": "Whiteness of the deposit is not measured", "issue_ids": [], "number_ids": [missing]},
+        ]
 
 
 def test_screen_fail_forces_not_valid_and_skips_the_debate(tmp_path):
@@ -249,7 +289,16 @@ def test_screen_fail_forces_not_valid_and_skips_the_debate(tmp_path):
     assert verdict["method"] == "screen_fail" and verdict["positions"] == []
     assert verdict["reasons"][0]["numbers"][0]["value"] == 4.5
     assert verdict["screen_fails"][0]["checks"][0]["numbers"][0]["id"].endswith(".n1")
+    # A reason that rests only on missing data does not rule the idea out.
+    assert [r["effect"] for r in verdict["reasons"]] == ["rules_out", "also_unknown"]
+    assert verdict["changes_needed"] == []
+    assert [b["title"] for b in verdict["blocking_issues"]] == ["snow-white colour"]
+    assert verdict["rounds"]["value"] == 0 and verdict["input_id"] == "IDEA"
     assert not (tmp_path / "plan.json").exists()
+    brief = (tmp_path / "brief.md").read_text()
+    assert "**Verdict: Not valid.** A hard constraint rules the idea out at the screen" in brief
+    assert "- **Also unknown.** Whiteness of the deposit is not measured" in brief
+    assert "**Rules it out.** Fe2O3 too high for a white product _(Fe2O3 content: 4.5 % (fact))_" in brief
     assert json.loads((tmp_path / "state.json").read_text())["status"] == "done"
 
 
@@ -259,7 +308,7 @@ def test_screen_fail_forces_not_valid_and_skips_the_debate(tmp_path):
 def full_run(phase, step, agent, user, r):
     retry = user.endswith("#RETRY")
     expert = agent in EXPERTS
-    if expert and step in ("openings", "rounds", "drafts", "revise", "answer", "final_answer"):
+    if expert and step in ("openings", "rounds", "answer", "final_answer"):
         r["numbers"] = [number("n1", 1.0, f"{agent} figure")]
         r["claims"] = [{"text": f"{agent} claim", "number_ids": ["n1"]}]
     if phase == "debate" and step == "openings" and agent == "raw_material" and not retry:
@@ -271,11 +320,12 @@ def full_run(phase, step, agent, user, r):
         r["answer"]["text"] = "About 2 USD per kg, from the line data."
     if phase == "debate" and step == "review":
         r["issues_opened"] = [
-            {"title": "No price source", "detail": "The price is not sourced; unit_economics relies on it.", "severity": "blocking", "against_agent": "market_pricing"},
-            {"title": "Channel unclear", "detail": "No channel named.", "severity": "minor", "against_agent": "market_pricing"},
+            {"title": "No price source", "detail": "The price is not sourced; unit_economics relies on it.", "severity": "blocking", "about": "idea", "against_agent": "market_pricing"},
+            {"title": "Channel unclear", "detail": "No channel named.", "severity": "minor", "about": "idea", "against_agent": "market_pricing"},
+            {"title": "Duplicated figure", "detail": "The figure is recorded twice.", "severity": "blocking", "about": "record", "against_agent": "market_pricing"},
         ]
     if phase == "debate" and step == "rounds" and agent == "market_pricing":
-        r["issue_updates"] = [{"issue_id": "I1", "status": "answered", "note": "Sourced from markets.csv."}]
+        r["issue_updates"] = [{"issue_id": "I1", "status": "answered", "note": "Sourced from markets.csv.", "number_ids": []}]
     if step == "moderate":
         mod = r["moderation"]
         if "A question is being answered" in user:
@@ -288,20 +338,17 @@ def full_run(phase, step, agent, user, r):
         if "(debate/openings)" in user and "`market_pricing`" in user and "critic" in user:
             mod["notes"] = [{"agent": "unit_economics", "text": "The price question is open.", "issue_ids": [], "number_ids": []}]
     if step == "critic_final":
-        r["final_opinion"] = {"label": "conditional", "reasons": [{"text": "price", "issue_ids": ["I1"], "number_ids": []}]}
+        r["final_opinion"] = {"label": "valid_with_changes", "reasons": [{"text": "price", "issue_ids": ["I1"], "number_ids": []}]}
     if step == "final_question":
         r["final_question"]["question"] = "Where do you stand on the price?"
     if step == "final_answer":
-        r["final_answer"] = {"text": "Conditional on the price.", "leaning": "conditional"}
-    if step == "decide":
-        r["decision"]["label"] = "conditional"
-        r["decision"]["conditions"] = [{"text": "A sourced price.", "issue_ids": ["I1"], "number_ids": []}]
+        r["final_answer"] = {"text": "Needs a sourced price.", "leaning": "valid_with_changes"}
     if phase == "plan" and step == "critic_review":
-        r["issues_opened"] = [{"title": "", "detail": "Missing CAPEX. More text.", "severity": "minor", "against_agent": "unit_economics"}]
-    if step in ("drafts", "revise"):
-        r["section"]["title"] = f"{agent} {step}"
+        r["issues_opened"] = [{"title": "", "detail": "Missing CAPEX. More text.", "severity": "minor", "about": "idea", "against_agent": "unit_economics"}]
+    if step == "revise":
+        r["section"]["capex"] = {"number_id": "p1"}
     if step == "critic_rereview":
-        r["issue_updates"] = [{"issue_id": "I3", "status": "resolved", "note": "CAPEX added."}]
+        r["issue_updates"] = [{"issue_id": "I4", "status": "resolved", "note": "CAPEX added.", "number_ids": []}]
 
 
 _done_critic: set[str] = set()
@@ -313,8 +360,9 @@ def test_full_run(tmp_path):
     assert state.status == "done", state.error
     calls = first_attempts(provider)
 
-    # One turn at a time, except the screen checks and the answers to the final question.
-    assert provider.rec.overlapped == {("screen", "checks"), ("verdict", "final_answer")}
+    # One turn at a time, except the answers to the final question (the screen checks run in
+    # order unless the pack sets screen.parallel).
+    assert provider.rec.overlapped == {("verdict", "final_answer")}
 
     # The debate follows the creator's order, and the chair moderates after every expert or critic turn.
     debate = [c for c in calls if c.phase == "debate"]
@@ -343,17 +391,24 @@ def test_full_run(tmp_path):
     rounds = [c.agent for c in debate if c.step == "rounds"]
     assert rounds == ["raw_material", "market_pricing"]  # ended after market_pricing's round
 
-    # The verdict: the chair decided after the critic's final opinion and the final question.
-    assert state.verdict_label == "conditional" and state.verdict_method == "chair"
+    # The verdict: code set the label from the issue list after the critic's final opinion and
+    # the final question; I1 (blocking) is answered but not accepted, so it still stands.
+    assert state.verdict_label == "valid_with_changes" and state.verdict_method == "chair"
     verdict_steps = [(c.step, c.agent) for c in calls if c.phase == "verdict"]
     assert verdict_steps[:2] == [("critic_final", "critic"), ("final_question", "chair")]
     assert [a for s, a in verdict_steps if s == "final_answer"] == ["raw_material", "market_pricing", "unit_economics", "regulatory"]
     assert verdict_steps[-1] == ("decide", "chair")
     verdict = json.loads((tmp_path / "verdict.json").read_text())
+    assert verdict["input_id"] == "IDEA" and verdict["verdict"] == "valid_with_changes"
     assert verdict["method"] == "chair" and len(verdict["positions"]) == 4
-    assert verdict["critic_final_opinion"]["label"] == "conditional"
-    added = [c for c in verdict["conditions"] if c.get("added_by") == "code"]
-    assert [c["issue_ids"] for c in added] == [["I2"]]  # still open, not cited by the chair
+    assert verdict["critic_final_opinion"]["label"] == "valid_with_changes"
+    assert [i["id"] for i in verdict["blocking_issues"]] == ["I1"]  # I3 is about the record: left out
+    assert state.issue("I3").severity == "minor" and state.issue("I3").about == "record"
+    assert [c["issue_ids"] for c in verdict["changes_needed"]] == [["I1"]]
+    assert [r["effect"] for r in verdict["reasons"]] == ["must_be_settled"]
+    assert [i["id"] for i in verdict["minor_issues"]] == ["I2"]
+    assert verdict["rounds"]["value"] == 2 and verdict["rounds"]["kind"] == "fact"
+    assert {a["id"] for a in verdict["agents"]} == {"chair", "critic", *EXPERTS}
 
     # The plan: only the plan-phase issue causes a revision (I2 is a debate issue against
     # market_pricing); the critic re-reviewed it.
@@ -361,12 +416,31 @@ def test_full_run(tmp_path):
     assert [a for s, a in plan_steps if s == "drafts"] == ["unit_economics", "raw_material", "market_pricing"]
     assert [a for s, a in plan_steps if s == "revise"] == ["unit_economics"]
     assert ("critic_rereview", "critic") in plan_steps
-    assert state.issue("I3").title == "Missing CAPEX" and state.issue("I3").status == "resolved"
+    assert state.issue("I4").title == "Missing CAPEX" and state.issue("I4").status == "resolved"
+    # Each planner's schema holds exactly the plan fields it owns.
+    ue = next(c for c in calls if c.step == "drafts" and c.agent == "unit_economics")
+    assert "Your plan fields: `cost_per_unit`, `capex`, `payback_months`." in ue.messages[-1][1]
     plan = json.loads((tmp_path / "plan.json").read_text())
-    assert {s["agent"]: s["title"] for s in plan["sections"]}["unit_economics"] == "unit_economics revise"
-    assert state.outputs == ["verdict.json", "plan.json"]
+    assert plan["fields_not_delivered"] == ["process_steps", "equipment", "quality_checks"]  # empty lists in the fake
+    assert plan["finance"]["capex"]["label"] == "unit_economics plan figure"
+    assert plan["capacity_target"]["kind"] == "fact" and plan["capacity_target"]["why"] == "text"
+    assert plan["packaging"]["pack_size"]["id"].endswith(".p1") and plan["owners"]["capex"] == "unit_economics"
+    assert state.outputs == ["verdict.json", "plan.json", "agent_log.jsonl", "brief.md"]
     for doc in (verdict, plan):
         check_no_bare_numbers(doc)
+
+    # agent_log.jsonl: one line per message, with time, agent, to, message and cites.
+    log = [json.loads(x) for x in (tmp_path / "agent_log.jsonl").read_text().splitlines()]
+    assert all({"time", "agent", "to", "message", "cites"} <= set(x) for x in log)
+    critic_issue = next(x for x in log if x["agent"] == "critic" and x["message"].startswith("Issue I1"))
+    assert critic_issue["to"] == "market_pricing" and critic_issue["cites"] == ["I1"]
+    answer = next(x for x in log if x["step"] == "answer")
+    assert (answer["agent"], answer["to"]) == ("unit_economics", "market_pricing")
+    assert any(x["to"] == "unit_economics" and x["agent"] == "chair" and "price question" in x["message"] for x in log)
+    # brief.md: one page from the two files.
+    brief = (tmp_path / "brief.md").read_text()
+    assert "**Verdict: Valid with changes.**" in brief and "## Changes needed" in brief and "**Lab tests**" in brief
+    assert "## Plan at a glance" in brief and "I1" not in brief
 
     # Pools: every agent's earlier request is an exact prefix of its next one, and a rejected
     # reply never enters a pool.
@@ -542,16 +616,17 @@ def test_roster_order_and_context_are_validated():
 
 
 def test_bare_numbers_are_refused():
-    check_no_bare_numbers({"numbers": [number("t001.n1", 4.5)], "flag": True, "missing": None})
+    out = {k: v for k, v in number("t001.n1", 4.5).items() if k != "explanation"}
+    check_no_bare_numbers({"numbers": [out, {**out, "kind": "missing", "value": None, "what_would_resolve_it": "a test"}], "flag": True})
     with pytest.raises(BareNumberError):
         check_no_bare_numbers({"reasons": [{"text": "x", "score": 3}]})
     with pytest.raises(BareNumberError):  # a number object with an extra key is not a ledger entry
-        check_no_bare_numbers({**number("t001.n1", 4.5), "turn": 1})
+        check_no_bare_numbers({**out, "turn": 1})
 
 
 def test_schema_keeps_title_properties_and_ask_is_optional():
     for phase, step, who in [(S, "checks", "raw_material"), (P, "drafts", "raw_material")]:
-        schema = json.dumps(strict_json_schema(message_model(step_spec(phase, step, who))))
+        schema = json.dumps(strict_json_schema(message_model(step_spec(phase, step, who), plan_fields=("capex",))))
         assert '"title": {' in schema
     spec = step_spec(D, "openings", "raw_material")
     assert "ask_chair" in message_model(spec, ask=True).model_fields
@@ -656,9 +731,6 @@ def test_broken_reply_is_asked_again_fresh_with_floor_and_deadline(tmp_path):
         if step == "normalize" and broken["n"] == 0:
             broken["n"] += 1
             return '{"summary": "Th'  # a stalled upstream gave up mid-reply
-        if step == "checks":
-            r["screen_check"]["result"] = "fail"
-            r["screen_check"]["checks"] = [{"requirement": "x", "status": "fail", "reason": "y", "number_ids": []}]
         return None
 
     state, provider = run(scenario, tmp_path)
@@ -690,3 +762,264 @@ def test_request_deadline_bounds_a_stalled_call():
 
     asyncio.run(go())
 
+
+
+# --- the verdict rule, the wording checks, sources, outputs ------------------------------------
+
+
+def _issue(id: str, severity: str, status: str, about: str = "idea") -> Issue:
+    return Issue(id=id, phase=D, title=id, detail="d", severity=severity, opened_by="critic", against_agent="raw_material", status=status, about=about)
+
+
+def test_label_follows_the_issue_list():
+    state = RunState(run_id="t", pack_id="p", idea="x", idea_source="text")
+    assert state.computed_label() == "valid"
+    state.issues = [_issue("I1", "minor", "open"), _issue("I2", "blocking", "open", about="record")]
+    assert state.computed_label() == "valid"  # minor and record issues never decide the label
+    state.issues.append(_issue("I3", "blocking", "data_gap"))
+    assert state.computed_label() == "valid_with_changes"  # missing data: a change (a test) settles it
+    state.issues.append(_issue("I4", "blocking", "infeasible"))
+    assert state.computed_label() == "not_valid"
+    state.issues = [_issue("I3", "blocking", "resolved")]
+    assert state.computed_label() == "valid"
+    state.screen_fails = [{"agent": "raw_material", "critic_reason": "r", "checks": []}]
+    assert state.computed_label() == "not_valid"
+
+
+def test_infeasible_needs_a_fact_and_ends_with_the_critics_review():
+    ids = {a.id for a in ROSTER.agents}
+    state = RunState(run_id="t", pack_id="p", idea="x", idea_source="text")
+    state.issues = [_issue("I1", "blocking", "open"), _issue("I2", "minor", "open")]
+    state.numbers = {
+        "t001.n1": LedgerNumber(id="t001.n1", label="Fe2O3", value=4.5, unit="%", kind="fact", source="data/notes.md", by_agent="x", turn=1),
+        "t001.n2": LedgerNumber(id="t001.n2", label="whiteness", value=None, unit="%", kind="missing", source="none", by_agent="x", turn=1),
+    }
+
+    def upd(issue, nums, rules=None, agent="raw_material"):
+        msg = {"issue_updates": [{"issue_id": issue, "status": "infeasible", "note": "n", "number_ids": nums}]}
+        return state.check_message(msg, agent, ids, rules or TurnRules())
+
+    assert upd("I1", ["t001.n1"]) == []
+    assert "missing data is a `data_gap`" in upd("I1", ["t001.n2"])[0]
+    assert "only a blocking issue" in upd("I2", ["t001.n1"])[0]
+    assert "final review is over" in upd("I1", ["t001.n1"], TurnRules(allow_infeasible=False))[0]
+    state.issues[0].status = "infeasible"
+    msg = {"issue_updates": [{"issue_id": "I1", "status": "answered", "note": "n", "number_ids": []}]}
+    assert "only the critic can reopen" in state.check_message(msg, "raw_material", ids, TurnRules())[0]
+    msg = {"issue_updates": [{"issue_id": "I1", "status": "open", "note": "the facts do not rule it out", "number_ids": []}]}
+    assert state.check_message(msg, "critic", ids, TurnRules()) == []
+
+
+def test_decision_must_cover_the_issues_and_keep_to_plain_findings():
+    ids = {a.id for a in ROSTER.agents}
+    state = RunState(run_id="t", pack_id="p", idea="x", idea_source="text")
+    state.issues = [_issue("I1", "blocking", "data_gap"), _issue("I2", "blocking", "open"), _issue("I3", "minor", "resolved"),
+                    _issue("I4", "minor", "open", about="record")]
+    state.numbers["t001.n1"] = LedgerNumber(id="t001.n1", label="Fe2O3", value=4.5, unit="%", kind="fact", source="data/notes.md", by_agent="x", turn=1)
+    rules = TurnRules(positions_for=frozenset({"raw_material"}))
+    position = {"agent": "raw_material", "stance": "valid_with_changes", "statement": "Holds once tested.", "issue_ids": [], "number_ids": []}
+
+    def check(reasons, changes):
+        return state.check_message({"decision": {"reasons": reasons, "changes": changes, "positions": [position]}}, "chair", ids, rules)
+
+    good_reason = {"finding": "Iron oxide at 4.5 % colours the clay grey-beige.", "issue_ids": ["I1", "I2"], "number_ids": ["t001.n1"]}
+    good_change = {"type": "lab_test", "action": "Test whiteness and heavy metals in an accredited lab.", "issue_ids": ["I1", "I2"], "number_ids": []}
+    assert check([good_reason], [good_change]) == []
+    errors = check([{**good_reason, "issue_ids": ["I1"]}], [{**good_change, "issue_ids": ["I1", "I3"]}])
+    assert any("must cite ['I2']" in e for e in errors)  # reasons miss I2
+    assert any("cites ['I3'], which are not standing" in e for e in errors)
+    assert any("missing ['I2']" in e for e in errors)  # changes miss I2
+    assert any("record issues" in e for e in check([{**good_reason, "issue_ids": ["I1", "I2", "I4"]}], [good_change]))
+    # Wording: verdict words, ids and agents in the text, hedges, figures without a cited number.
+    bad = {"finding": "Not valid: raw_material says I2 may fail at 105 degrees (t001.n1).", "issue_ids": ["I1", "I2"], "number_ids": ["t001.n1"]}
+    errors = [e for e in check([bad], [good_change]) if e.startswith("wording: ")]
+    text = " ".join(errors)
+    assert "verdict word 'Not valid'" in text and "'I2'" in text and "'raw_material'" in text and "'t001.n1'" in text
+    assert "hedges with 'may'" in text and "['105']" in text
+    # A label of not_valid takes no changes; one of valid needs none either.
+    state.issues[1].status = "infeasible"
+    assert any("changes must be empty" in e for e in check([{**good_reason, "issue_ids": ["I2"]}], [good_change]))
+
+
+def test_lint_quantities_codes_and_counts():
+    from tai.run.lint import lint
+
+    ok = lint("Meets GOST 33487-2015 and EQ-0015 at 4.5 % iron, in 3 tests since 2024.", "x", max_words=40, cited=[4.49999])
+    assert ok == []
+    assert "['12.5']" in lint("Costs 12.5 USD per pack.", "x", max_words=40, cited=[12.0])[0]
+    assert "has 5 words" in lint("one two three four five", "x", max_words=4)[0]
+    assert "Cyrillic" in lint("Соответствует ГОСТ", "x", max_words=9)[0]
+
+
+def test_fact_sources_are_completed_and_checked():
+    ids = {a.id for a in ROSTER.agents}
+    files = {"data/02_raw_material.md": "...", "data/01_product_profiles/P01_mask.md": "..."}
+    state = RunState(run_id="t", pack_id="p", idea="x", idea_source="data/01_product_profiles/P01_mask.md",
+                     input_ref="data/01_product_profiles/P01_mask.md")
+    rules = TurnRules(files=files)
+
+    def num(**kw):
+        return {"numbers": [{**number("n1", 1.0), **kw}]}
+
+    msg = num(source="input, section 3")
+    assert state.normalize_message(msg, "chair", ids, rules)
+    assert msg["numbers"][0]["source"] == "data/01_product_profiles/P01_mask.md, section 3"
+    msg = num(source="02_raw_material.md, parameter table")
+    state.normalize_message(msg, "raw_material", ids, rules)
+    assert msg["numbers"][0]["source"] == "data/02_raw_material.md, parameter table"
+    assert state.check_message(msg, "raw_material", ids, rules) == []
+    assert "not files in the pack" in state.check_message(num(source="data/prices.csv"), "raw_material", ids, rules)[0]
+    assert "names no pack file" in state.check_message(num(source="industry knowledge"), "raw_material", ids, rules)[0]
+    assert "must say how it is worked out" in state.check_message(num(kind="inference", source="t001.n1"), "raw_material", ids, rules)[0]
+    # A typed idea: its facts cite the idea text.
+    typed = RunState(run_id="t", pack_id="p", idea="x", idea_source="text")
+    msg = num(source="input")
+    typed.normalize_message(msg, "chair", ids, rules)
+    assert msg["numbers"][0]["source"] == "idea text" and typed.check_message(msg, "chair", ids, rules) == []
+
+
+def test_input_ids():
+    from tai.run.outputs import derive_input_id
+
+    assert derive_input_id("data/01_product_profiles/P01_face_clay_mask.md") == "P01"
+    assert derive_input_id("sample:b") == "IDEA-B"
+    assert derive_input_id("text") == "IDEA"
+    assert derive_input_id("ideas/new cat litter.md") == "IDEA-NEW-CAT-LITTER"
+
+
+def test_wording_problems_are_accepted_on_the_last_attempt(tmp_path):
+    def hedging_chair(phase, step, agent, user, r):
+        if step == "decide":
+            for reason in r["decision"]["reasons"]:
+                reason["finding"] = "The price may be too high."
+
+    state, _ = run(hedging_chair, tmp_path, debate={"max_rounds": 1})
+    assert state.status == "done", state.error
+    [decide] = [t for t in state.turns if t.step == "decide"]
+    assert decide.attempts == 3 and decide.warnings and decide.warnings[0].startswith("wording: ")
+    verdict = json.loads((tmp_path / "verdict.json").read_text())
+    assert verdict["reasons"][0]["finding"] == "The price may be too high."
+
+
+# --- regressions from the determinism review (docs/harness-determinism.md) ---------------------
+
+
+def test_screen_result_is_derived_and_a_fail_needs_a_fact():
+    ids = {a.id for a in ROSTER.agents}
+    state = RunState(run_id="t", pack_id="p", idea="x", idea_source="text")
+    assert "result" not in message_model(step_spec(S, "checks", "raw_material")).model_fields["screen_check"].annotation.model_fields
+    whiteness = {**number("n1", None, "Whiteness"), "kind": "missing", "explanation": "a whiteness test"}
+
+    def check(kind_number):
+        msg = {"numbers": [kind_number], "screen_check": {"checks": [
+            {"constraint": "white", "status": "fail", "evidence": "e", "number_ids": ["n1"]}]}}
+        return state.check_message(msg, "raw_material", ids, TurnRules())
+
+    assert any("a fail needs a `fact` or `inference`" in e for e in check(whiteness))
+    assert check(number("n1", 4.5)) == []
+    msg = {"numbers": [], "screen_check": {"checks": []}}
+    assert any("one entry per hard constraint" in e for e in state.check_message(msg, "raw_material", ids, TurnRules()))
+
+
+def test_a_failed_check_fails_the_screen_whatever_the_reply_says(tmp_path):
+    def scenario(phase, step, agent, user, r):
+        screen_fail(phase, step, agent, user, r)
+        if step == "checks" and agent == "regulatory":  # one passing and one failing check
+            r["numbers"] = [number("n1", 9.0, "Lead")]
+            r["screen_check"]["checks"] = [
+                {"constraint": "labelling", "status": "pass", "evidence": "ok", "number_ids": []},
+                {"constraint": "lead limit", "status": "fail", "evidence": "too high", "number_ids": ["n1"]},
+            ]
+        if step == "critic_review" and phase == "screen":
+            r["fail_reviews"] = [{"agent": a, "confirmed": a == "raw_material", "reason": "r"} for a in ("regulatory", "raw_material")]
+
+    state, provider = run(scenario, tmp_path)
+    review = next(c for c in first_attempts(provider) if c.step == "critic_review")
+    assert "`regulatory`" in review.messages[-1][1] and "`raw_material`" in review.messages[-1][1]
+    assert [f["agent"] for f in state.screen_fails] == ["raw_material"]
+
+
+def test_chair_data_gap_only_on_a_standing_issue():
+    ids = {a.id for a in ROSTER.agents}
+    state = _state_with_issue("infeasible")
+    msg = {"moderation": {"notes": [], "assignments": [], "issue_updates": [{"issue_id": "I1", "status": "data_gap", "note": "n"}],
+                          "route": None, "next": {"action": "continue", "agent": None}}}
+    rules = TurnRules(members=frozenset(ids))
+    assert any("only an open or answered issue" in e for e in state.check_message(msg, "chair", ids, rules))
+    state.issues[0].status = "open"
+    assert state.check_message(msg, "chair", ids, rules) == []
+    assert any("settled" in e for e in state.check_message(msg, "chair", ids, TurnRules(members=frozenset(ids), phase=P)))
+
+
+def test_issues_from_before_the_plan_are_settled():
+    ids = {a.id for a in ROSTER.agents}
+    state = _state_with_issue("answered")  # a debate issue
+    state.numbers["t001.n1"] = LedgerNumber(id="t001.n1", label="Fe2O3", value=4.5, unit="%", kind="fact", source="data/notes.md", by_agent="x", turn=1)
+    plan = TurnRules(phase=P)
+    msg = {"issue_updates": [{"issue_id": "I1", "status": "resolved", "note": "the plan covers it", "number_ids": []}]}
+    assert state.normalize_message(msg, "critic", ids, plan) and msg["issue_updates"][0]["status"] == "answered"
+    assert state.check_message(msg, "critic", ids, plan) == []
+    state.apply_turn(_record(9, "critic"), msg)
+    assert state.issue("I1").status == "answered" and state.issue("I1").history[-1].action == "note"
+    # Nobody marks an issue infeasible in the plan, not even one the plan opened.
+    state.issues.append(Issue(id="I2", phase=P, title="t", detail="d", severity="blocking", opened_by="critic", against_agent="raw_material"))
+    msg = {"issue_updates": [{"issue_id": "I2", "status": "infeasible", "note": "n", "number_ids": ["t001.n1"]}]}
+    assert any("can no longer be set" in e for e in state.check_message(msg, "raw_material", ids, plan))
+
+
+def test_final_answers_cannot_change_issues():
+    fields = message_model(step_spec(V, "final_answer", "raw_material")).model_fields
+    assert "issue_updates" not in fields and "issues_opened" not in fields and "numbers" in fields and "claims" in fields
+
+
+def test_a_planner_that_delivers_nothing_fails_the_run(tmp_path):
+    def broken_economics(phase, step, agent, user, r):
+        if step == "drafts" and agent == "unit_economics":
+            return "not json"
+
+    with pytest.raises(RunFailed):
+        run(broken_economics, tmp_path)
+    state = RunState.load(tmp_path)
+    assert state.status == "failed" and "no section from ['unit_economics']" in state.error
+    assert not (tmp_path / "plan.json").exists()
+    assert "## Plan at a glance" not in (tmp_path / "brief.md").read_text()
+
+
+def test_a_planner_cannot_be_skipped_before_it_drafts(tmp_path):
+    def skip_early(phase, step, agent, user, r):
+        if phase == "plan" and step == "moderate" and not user.endswith("#RETRY"):
+            r["moderation"]["next"] = {"action": "skip_agent", "agent": "market_pricing"}
+
+    state, provider = run(skip_early, tmp_path, debate={"max_rounds": 1})
+    assert state.status == "done", state.error
+    rejected = [t for t in state.turns if t.phase == P and t.step == "moderate" and t.errors]
+    assert rejected and "skip_agent must name one of" in rejected[0].errors[0]
+    assert "market_pricing" in [c.agent for c in first_attempts(provider) if c.step == "drafts"]
+
+
+def test_a_blocker_left_by_the_plan_under_a_valid_verdict_fails_the_run(tmp_path):
+    def plan_blocker(phase, step, agent, user, r):
+        if phase == "plan" and step == "critic_review":
+            r["issues_opened"] = [{"title": "Line cannot reach the target", "detail": "d", "severity": "blocking", "about": "idea", "against_agent": "raw_material"}]
+
+    with pytest.raises(RunFailed):
+        run(plan_blocker, tmp_path, debate={"max_rounds": 1})
+    state = RunState.load(tmp_path)
+    assert state.verdict_label == "valid" and "differs from the published one" in state.error
+
+
+def test_local_number_ids_that_collide_are_rejected():
+    state = RunState(run_id="t", pack_id="p", idea="x", idea_source="text")
+    msg = {"numbers": [number("n1", 1.0), number("t001.n1", 2.0)]}
+    assert any("collide as ['t001.n1']" in e for e in state.check_message(msg, "raw_material", set(), TurnRules(turn=1)))
+    assert state.check_message(msg, "raw_material", set(), TurnRules(turn=2)) == []
+
+
+def test_lint_small_figures_with_units_need_a_citation():
+    from tai.run.lint import lint
+
+    assert lint("Cost is 7 USD.", "x", max_words=40)
+    assert lint("Cost is 25kg.", "x", max_words=40)
+    assert lint("Costs $7 per pack.", "x", max_words=40)
+    assert lint("Cost is 7 USD.", "x", max_words=40, cited=[7.0]) == []
+    assert lint("Run 3 tests in 2 labs since 2024.", "x", max_words=40) == []

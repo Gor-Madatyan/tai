@@ -19,12 +19,13 @@ src/tai/
   bootstrap/      pack parsing, model catalog, team hints, the creator call, the roster
   run/            the turn layer and the orchestrator loop
     schema.py       steps and per-step message models / JSON schemas
-    state.py        RunState: ledger, issues, questions, pools, inboxes, turns, check_message, apply_turn
+    state.py        RunState: ledger, issues, questions, pools, inboxes, turns, check_message, apply_turn, computed_label
+    lint.py         wording checks on the texts that reach the outputs
     context.py      an agent's pool as chat messages, and the message for its next turn
     turn.py         run_turn: call, check, retry (on a copy), apply, append to the pool
     router.py       routes a question with a decision model (Perplexity Decider on OpenRouter)
     orchestrator.py run_idea: the sequential phase runners, moderation, questions, the verdict
-    outputs.py      verdict.json / plan.json writers + bare-number guard
+    outputs.py      verdict.json, plan.json, agent_log.jsonl, brief.md writers + bare-number guard
   api/            FastAPI app: PUT/GET /pack, POST/GET /runs
 scripts/          push_pack.py, run_idea.py, run_turn.py (CLI entry points)
 config/           model catalogs per profile (prod, dev, smoke)
@@ -51,10 +52,10 @@ api ──► run ──► bootstrap ──► orchestrator.phases
 | `InferenceProvider` / `ChatModel` / `DecisionModel` | [inference/base.py](../src/tai/inference/base.py) | process | HTTP pool and credentials. `chat_model(id).complete(ChatRequest)` returns a `ChatResponse`; `decision_model(id).choose(ChoiceRequest)` returns probabilities over options |
 | `BootstrapConfig` / `ModelCatalog` | [bootstrap/config.py](../src/tai/bootstrap/config.py) | process | creator model id, and the catalog text plus its allowlist of model ids and their context sizes |
 | `TeamHints` | [bootstrap/roster.py](../src/tai/bootstrap/roster.py) | per pack | `team:` section: agent count, required roles (with pinned phases and primary files), shared primary files, instructions |
-| `PhaseSettings` | [orchestrator/phases.py](../src/tai/orchestrator/phases.py) | per pack | `phases:` section: caps, passes, revisions, `screen.parallel` |
+| `PhaseSettings` | [orchestrator/phases.py](../src/tai/orchestrator/phases.py) | per pack | `phases:` section: caps, passes, revisions, `screen.parallel`, the plan fields' owners (`plan.owners`) |
 | `Roster` / `AgentSpec` | [bootstrap/roster.py](../src/tai/bootstrap/roster.py) | per pack push | the team the creator designed, with the speaking order per phase (`order`) |
 | `Pack` | [bootstrap/pack.py](../src/tai/bootstrap/pack.py) | per push (in memory) | files, team, phases and roster. Immutable as far as a run is concerned |
-| `RunState` | [run/state.py](../src/tai/run/state.py) | per run (in memory; `state.json` at the end) | idea, brief, ledger, issues, questions, one message pool and inbox per agent, turns, counters, the critic's final opinion, verdict |
+| `RunState` | [run/state.py](../src/tai/run/state.py) | per run (in memory; `state.json` at the end) | idea, input id, brief, ledger, issues, questions, one message pool and inbox per agent, turns, counters, the critic's final opinion, verdict |
 | `StepSpec` | [run/schema.py](../src/tai/run/schema.py) | static | for each (phase, step, role): the task text, the payload model and the envelope kind |
 | `TurnRules` | [run/state.py](../src/tai/run/state.py) | per turn | what the orchestrator lets this reply do (members, route targets, whether `end_phase` is allowed, ...) |
 | `Router` | [run/router.py](../src/tai/run/router.py) | per run | the decision model and its threshold, or none |
@@ -73,16 +74,16 @@ idea text ──► RunState(idea) ──► run_idea(provider, pack, state, run
         intake ─► screen ─┬─► debate ─► verdict ─┬─► plan ─► done
                           └──(confirmed fail)──► verdict └─(not_valid)─► done
                                      │
-                one turn at a time (except independent screen checks and final answers),
+                one turn at a time (except the final answers, which change no issue),
                 in the creator's order; the chair opens each phase
                 and moderates after every expert or critic turn; questions go to the
                 chair and are routed (decision model, else the chair)
                                      │
                 run_turn: pool + turn message ─► model ─► check ─► apply ─► append to pool
                                      │
-                verdict phase ─► write_verdict ─► verdict.json
-                plan phase    ─► write_plan    ─► plan.json
-                end of run    ─► state.json (once)
+                verdict phase ─► computed_label ─► write_verdict ─► verdict.json
+                plan phase    ─► write_plan (the planners' fields) ─► plan.json
+                end of run    ─► agent_log.jsonl, brief.md, state.json (once, in trace_dir)
 ```
 
 There are two ways to drive it, and both use the same code path:
@@ -95,14 +96,14 @@ There are two ways to drive it, and both use the same code path:
 | Decided by code (deterministic) | Decided by an LLM |
 |---------------------------------|-------------------|
 | Phase order and transitions (`next_phase`) | Team design: ids beyond the required ones, models, prompts, budgets, phase tags (creator) |
-| One turn at a time (screen checks and final answers concurrently); the creator's order applied; moderation after every expert or critic turn | Content of every reply; the speaking order (creator) |
+| One turn at a time (final answers concurrently; screen checks only with `screen.parallel`); the creator's order applied; moderation after every expert or critic turn | Content of every reply; the speaking order (creator) |
 | Caps, retries, the 180 s call deadline and when a turn counts as failed; slips with a clear intent fixed instead of retried; a failed chair turn fails the run | Whether a screen check fails, and whether the critic confirms it |
 | Ledger ids, issue ids and question ids; issues and numbers inserted word for word into notes | What the chair tells each agent; which issues get opened, answered, resolved or marked as data gaps |
 | Checks on every chair choice: members only, no agent ids to experts, `end_phase` only with no open blocking issue | Whom the chair skips, when it calls the critic, when it ends a phase |
 | Question routing above the threshold (decision model), and the allowed targets | Question routing below it (chair) |
-| `not_valid` after a confirmed screen fail; the checks on the chair's decision | The verdict label and each expert's position (chair), after the critic's final opinion |
-| Which plan sections exist; which planners revise (open plan-phase issues) | Section order and summary (chair) |
-| Output file layout, the open issues code adds to `verdict.json`, the bare-number guard | The verdict's reasons, conditions and open questions |
+| The verdict label, from the issue list (`computed_label`); the coverage and wording checks on the chair's reasons and changes | Which issues stand and which are infeasible (experts and the critic); each expert's position |
+| Which planner fills which plan field (`plan.owners`); which planners revise (open plan-phase issues); plan.json assembled from the fields | The fields' content; the plan summary (chair) |
+| The four output files: layout, order, the effect of each reason, the brief's page, the agent log, the bare-number guard | The texts: findings, changes, statements, plan fields (short, checked for wording) |
 
 Rosters are not reproducible: the creator runs at temperature 0.2 with a seed, but providers do not guarantee determinism. The pack's `team:` section fixes the parts that matter for comparability (agent count, required ids, pinned phases, sources). Each run dir keeps the `roster.json` it ran with.
 

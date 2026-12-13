@@ -26,7 +26,7 @@ from enum import StrEnum
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 CHAIR_ID = "chair"
 CRITIC_ID = "critic"
@@ -41,7 +41,20 @@ class PhaseId(StrEnum):
     PLAN = "plan"
 
 
-VerdictLabel = Literal["valid", "conditional", "not_valid"]
+# The brief's labels. Code derives the label from the issue list (RunState.computed_label):
+# not_valid when a confirmed screen fail or an `infeasible` blocking issue stands,
+# valid_with_changes when a blocking issue still stands that a change, test or quote could
+# settle, valid when no blocking issue stands.
+VerdictLabel = Literal["valid", "valid_with_changes", "not_valid"]
+
+# The plan fields (plan.json, as the brief lists them, plus `quality_checks`). Each is owned by
+# one planner (pack.yaml `phases.plan.owners`), which fills it in its section; code assembles
+# plan.json from the sections. A field nobody delivers is written as missing.
+PLAN_FIELDS: tuple[str, ...] = (
+    "process_steps", "equipment", "capacity_target", "quality_checks",
+    "packaging_format", "claims", "price_per_unit", "competitor_prices",
+    "cost_per_unit", "capex", "payback_months",
+)
 
 
 @dataclass(frozen=True)
@@ -106,11 +119,12 @@ PHASES: tuple[PhaseSpec, ...] = (
     PhaseSpec(
         id=PhaseId.VERDICT,
         purpose=(
-            "The critic gives its final opinion; the chair may ask the debate experts one final "
-            "question, which each answers in order; then the chair decides the label (valid, "
-            "conditional or not_valid) and states every expert's final position with the issues "
-            "and numbers it relies on. There are no votes. After a confirmed screen fail, code "
-            "fixes the label at not_valid and the chair only explains it."
+            "The critic gives its final opinion and settles the issue statuses; the chair may ask "
+            "the debate experts one final question, which each answers; then code sets the label "
+            "from the issue list (valid, valid_with_changes or not_valid) and the chair writes the "
+            "reasons, the changes needed and every expert's final position, citing issues and "
+            "numbers. There are no votes. After a confirmed screen fail the label is not_valid and "
+            "the chair only writes the reasons."
         ),
         steps=("critic_final", "final_question", "final_answer", "decide"),
         builtin_members=(CHAIR_ID, CRITIC_ID),
@@ -121,10 +135,11 @@ PHASES: tuple[PhaseSpec, ...] = (
         id=PhaseId.PLAN,
         purpose=(
             "Skipped when the verdict is not_valid. The chair opens the phase; each planner, in "
-            "the given order, drafts its own section (process and equipment, raw material, market "
-            "entry, unit economics, compliance, ...) with chair moderation after every draft; the "
-            "critic reviews all drafts, planners with open plan issues revise, the critic "
-            "re-reviews the revised sections, and the chair assembles the plan."
+            "the given order, fills the plan fields it owns (process steps, equipment, capacity "
+            "target, quality checks, packaging, claims, prices, cost, CAPEX, payback) with chair "
+            "moderation after every draft; the critic reviews all drafts, planners with open plan "
+            "issues revise, the critic re-reviews the revised sections, and the chair writes the "
+            "plan summary. Code assembles plan.json from the fields."
         ),
         steps=("open", "drafts", "critic_review", "revise", "critic_rereview", "assemble"),
         builtin_members=(CHAIR_ID, CRITIC_ID),
@@ -193,7 +208,13 @@ class IntakeSettings(_Strict):
 
 class ScreenSettings(_Strict):
     max_turns: int = _turns(8, 20)
-    parallel: bool = Field(True, description="Run the screeners' checks concurrently instead of in order (they are independent).")
+    parallel: bool = Field(
+        False,
+        description=(
+            "Run the screeners' checks concurrently instead of in creator order. Off by default: concurrent "
+            "replies are checked against a state the other screener may change before they are applied."
+        ),
+    )
 
 
 class DebateSettings(_Strict):
@@ -208,6 +229,27 @@ class VerdictSettings(_Strict):
 class PlanSettings(_Strict):
     max_revisions: int = Field(1, ge=0, le=HARD_MAX_PLAN_REVISIONS, description="Revise rounds after critic review.")
     max_turns: int = _turns(100, 200)
+    owners: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Plan field -> id of the expert that fills it (one of PLAN_FIELDS). An expert must be "
+            "tagged into the plan phase to own a field; a field without an owner is written as missing."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def check_owners(self) -> "PlanSettings":
+        bad = sorted(set(self.owners) - set(PLAN_FIELDS))
+        if bad:
+            raise ValueError(f"plan.owners: unknown plan fields {bad}; the fields are {list(PLAN_FIELDS)}")
+        builtin = sorted(f for f, a in self.owners.items() if a in BUILTIN_IDS)
+        if builtin:
+            raise ValueError(f"plan.owners: {builtin} are given to a built-in agent; only experts own plan fields")
+        return self
+
+    def fields_of(self, agent_id: str) -> tuple[str, ...]:
+        """The plan fields this agent owns, in PLAN_FIELDS order."""
+        return tuple(f for f in PLAN_FIELDS if self.owners.get(f) == agent_id)
 
 
 class PhaseSettings(_Strict):

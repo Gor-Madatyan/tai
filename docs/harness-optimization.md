@@ -1,8 +1,10 @@
 # Harness optimization: levers and known gaps
 
+> For the current working tree, follow [Making the harness deterministic and removing retries](harness-determinism.md). It evaluates the ten levers below against the five new-format traces and replaces the earlier implementation order.
+
 This page lists where the harness can be made cheaper, faster or better at judging, with the evidence for each lever and the code that would change. It was written against the **old** speaking model (concurrent steps, votes, one shared transcript; commit `4db158a`), and the "Now:" paragraphs describe that code. The sequential, chair-led model ([speaking-model.md](speaking-model.md)) has since done or made obsolete several levers. The status column below says which. Effects marked *estimate* are inferences from the measurements in [current-state.md](current-state.md), not results.
 
-Ground rules that every change must keep (see CLAUDE.md): OpenRouter only, no bare numbers in outputs, no hand-editing `outputs/`, and `data/` stays private. The former rule "code decides the verdict label" is replaced: the chair decides it, and code checks the decision and still forces `not_valid` after a confirmed screen fail.
+Ground rules that every change must keep (see CLAUDE.md): OpenRouter only, no bare numbers in outputs, no hand-editing `outputs/`, and `data/` stays private. Code decides the verdict label again, now from the issue list (`computed_label`, see [run-lifecycle.md](run-lifecycle.md#verdict)); the chair writes the reasons and changes around it. The labels are the brief's: `valid`, `valid_with_changes` (formerly `conditional`), `not_valid`.
 
 ## Summary
 
@@ -10,11 +12,11 @@ Ground rules that every change must keep (see CLAUDE.md): OpenRouter only, no ba
 |---|-------|----------|--------|--------|-----------|---|
 | 1 | [Window the earlier turns](#1-window-the-earlier-turns) | Earlier turns are 60–73% of a late prompt | Large cost and latency cut | S–M | Agents lose cross-turn detail | **Obsolete.** There is no shared transcript; experts see only their own turns and the chair's notes |
 | 2 | [Per-step views](#2-per-step-views-of-the-state) | The chair and voters get the whole transcript | Medium cost cut, sharper prompts | M | More code paths to test | **Done** in another form: per-agent pools and inboxes |
-| 3 | [Cache-friendly prompt order](#3-cache-friendly-prompt-order) | Per-turn text sits at the top of the user message | Input cost cut on models with prefix caching | S | Small; needs measurement | **Done.** Append-only pools, documents first, sticky `session_id`, Anthropic `cache_control`. Not yet measured |
+| 3 | [Cache-friendly prompt order](#3-cache-friendly-prompt-order) | Per-turn text sits at the top of the user message | Input cost cut on models with prefix caching | S | Small; needs measurement | **Done.** Append-only pools, documents first, sticky `session_id`, Anthropic `cache_control`. Measured on smoke. Paid comparison pending |
 | 4 | [Trim documents and ledger](#4-trim-documents-and-the-ledger) | Documents 17–20% and ledger ~10% of a prompt; one CSV is ~44K characters | Medium cost cut | S–M | Grounding gets weaker | Open. Every agent now gets all documents once (cached), and no ledger dump |
 | 5 | [Targeted rounds and a progress-based stop](#5-targeted-debate-rounds-and-a-better-stop-rule) | 3 rounds in every run; every expert speaks every round | ~10 fewer turns per run (estimate) | S | Fewer chances to respond | **Done.** The chair skips experts and ends the phase |
-| 6 | [Split "blocking" from "data gap"](#6-separate-defects-from-data-gaps) | 9 of 12 runs `conditional`, 10–16 blocking issues still open | Verdicts that separate ideas | M (needs a human call) | Changes the meaning of the verdict | Partly done: the `data_gap` status exists and the `decide` task says missing data is not a condition. To be checked in the first runs |
-| 7 | [Allow labelled assumptions](#7-allow-labelled-assumptions-for-economics) | 1 assumption in 12 runs; economics mostly `missing` | Usable scenario economics | S | Invented-looking figures | Open |
+| 6 | [Split "blocking" from "data gap"](#6-separate-defects-from-data-gaps) | 9 of 12 runs `conditional`, 10–16 blocking issues still open | Verdicts that separate ideas | M (needs a human call) | Changes the meaning of the verdict | **Done** another way: a blocking issue is either standing (`open`, `answered`, `data_gap`: `valid_with_changes`, with a typed change such as a lab test) or `infeasible` (facts rule the idea out: `not_valid`). Code sets the label. Whether ideas now separate is to be measured |
+| 7 | [Allow labelled assumptions](#7-allow-labelled-assumptions-for-economics) | 1 assumption in 12 runs; economics mostly `missing` | Usable scenario economics | S | Invented-looking figures | Partly done: the plan's `drafts` task allows a labelled assumption for a design choice (capacity target, pack size, shifts), never for a price, cost or test result, and the capacity target cannot be `missing` |
 | 8 | [Give the critic structure and a second pass](#8-critic-structure-and-re-review) | The critic opens the most issues but has no payload; no review after `revise` | Better plans | S–M | One more turn | **Done.** The plan has a critic re-review; the critic gives a final opinion; `revise` reacts to plan-phase issues only |
 | 9 | [Robustness and ops](#9-robustness-and-operations) | No rate limiting, no model fallback, no resume | Safer paid runs | S each | Little | Open (resume is now out of scope: the state is in memory) |
 | 10 | [A measurement loop](#10-measure-before-and-after) | Comparisons are done by hand today | Every change becomes checkable | S | None | Open; `scripts/run_idea.py` now prints cached tokens and routing |
@@ -96,7 +98,7 @@ The plan has a related problem. `revise` targets every planner with *any* open i
 
 **Now:** experts mark missing data (no prices, no lab tests, no named standard) as `blocking`. The debate cannot close such issues, so every expert votes `conditional`, "conditional on getting the data", and 9 of 12 runs are `conditional`. The tally works as designed. The inputs to it do not separate ideas.
 
-**Options** (the meaning of `conditional` is to-do 3 in [handoff.md](handoff.md); in the speaking model the chair decides the verdict and there are no votes):
+**Done (13.12), in a form close to option 2:** the status `infeasible` marks a blocking issue that facts rule out, and code sets the label from the statuses (see [speaking-model.md](speaking-model.md#the-verdict)). The options as they were weighed:
 
 1. **Prompt only.** Change the `severity` description in [`IssueIn`](../src/tai/run/schema.py#L58) and the `openings` and `rounds` task texts: `blocking` is only for a problem that more data cannot fix, and missing data is `minor` plus a `missing` number. Cheapest; does not change the code rules.
 2. **Schema.** Add an issue `kind` (`defect` vs `data_gap`), so code can tell them apart. Data gaps feed `verdict.conditions` and `open_questions` automatically, and the debate stop rule (lever 5) ignores them.
@@ -118,7 +120,7 @@ Risk: genuinely unknowable ideas end up `valid` or `not_valid` too easily. Keep 
 
 - Give the critic a `reviews` payload: per agent, which claims are unsupported or mislabelled, and why. The critic can already resolve issues through `issues_resolved`. A payload would make its judgement per agent explicit, so code and the chair can use it, for example to pick revise targets.
 - Add a second `critic_review` after `revise`, gated on revisions having happened, and possibly a second revision if blocking issues remain within `max_revisions`. Where: [`plan`](../src/tai/run/orchestrator.py#L166).
-- Fix the chair's `PlanOutline.summary` description, which produced "Assemble the sections as …" in sample A. For example: "What will be built and how, in 3–5 sentences, for a reader who has not seen the debate. Do not describe the assembly."
+- Fix the chair's `PlanOutline.summary` description, which produced "Assemble the sections as …" in sample A. **Done (13.12):** the `assemble` task now asks for what is made, on which line, at what target and what must happen first, in at most 80 words.
 
 ## 9. Robustness and operations
 
@@ -137,7 +139,7 @@ Risk: genuinely unknowable ideas end up `valid` or `not_valid` too easily. Keep 
 Today, comparisons are made by hand from `state.json`. A fixed loop makes every lever above checkable:
 
 1. Bootstrap once and save the roster. Run every comparison with `--roster`, so team design does not add noise.
-2. Run a fixed set: sample C (must stay `not_valid`), P02 (screen fail), P01 (tally `not_valid`), and 2–3 `conditional` ideas. Run each at least twice, because models are not deterministic.
+2. Run a fixed set: sample C (must stay `not_valid`), P02, P01, and 2–3 ideas that were `conditional` (now `valid_with_changes`). Run each at least twice, because models are not deterministic.
 3. Record per run: verdict and method, turns, prompt and completion tokens per phase, cost, cached tokens, the largest prompt, wall time, issues opened, resolved and open-blocking, numbers by kind, retries and events.
 
 The scratch scripts used for [current-state.md](current-state.md) did exactly this from `state.json`. A committed `scripts/run_stats.py` that prints that table for a list of run dirs would cost about 50 lines.

@@ -1,15 +1,18 @@
-"""Run one idea end to end: intake, screen, debate, verdict, plan. Writes verdict.json (and
-plan.json when there is a plan) in the run directory, and state.json once, when the run ends
-or fails. Questions are routed by TAI_ROUTER_MODEL (see tai.run.router; `off` = the chair routes).
+"""Run one idea end to end: intake, screen, debate, verdict, plan. Writes the brief's files
+(verdict.json, plan.json when there is a plan, agent_log.jsonl, brief.md) and, once the run ends
+or fails, state.json and the roster used. Questions are routed by TAI_ROUTER_MODEL (see
+tai.run.router; `off` = the chair routes).
 
-    # dev run (outputs/dev is gitignored), reusing a saved roster
+    # dev run: everything in outputs/dev/<run_id>/ (gitignored), reusing a saved roster
     uv run python scripts/run_idea.py domain_packs/bentonite --data data --roster /tmp/roster.json --idea sample:C
 
-    # a deliverable run: bootstrap a fresh team, write to outputs/<run_id>/
-    uv run python scripts/run_idea.py domain_packs/bentonite --data data --out outputs --idea P01
+    # a deliverable run: bootstrap a fresh team, write outputs/<input_id>/ (e.g. outputs/P01/);
+    # state.json and roster.json go to outputs/<input_id>/trace/ (gitignored: they quote the data)
+    uv run python scripts/run_idea.py domain_packs/bentonite --data data --deliver --idea P01
 
 --idea takes `sample:A|B|C`, `P01`..`P09`, `@path/to/file` or the idea text (see run_turn.py).
---save-roster writes the bootstrapped roster next to the outputs, as roster.json, unless a path is given.
+--input-id sets the brief's input id (default: P01 for a profile, IDEA-B for sample B, IDEA for text).
+--save-roster also writes the bootstrapped roster to the given path.
 """
 
 import argparse
@@ -28,7 +31,11 @@ from tai.run import Router, RunFailed, RunState, run_idea
 
 sys.path.insert(0, str(Path(__file__).parent))
 from push_pack import read_tree  # noqa: E402
-from run_turn import load_roster, resolve_idea  # noqa: E402
+from run_turn import input_ref, load_roster, resolve_idea  # noqa: E402
+
+from tai.run.outputs import BRIEF_FILE, LOG_FILE, PLAN_FILE, VERDICT_FILE, derive_input_id  # noqa: E402
+
+TRACE_DIR = "trace"
 
 
 def new_run_id(source: str) -> str:
@@ -43,7 +50,9 @@ async def main() -> int:
     ap.add_argument("--roster", type=Path, help="reuse a roster instead of bootstrapping (dev only)")
     ap.add_argument("--save-roster", type=Path, help="after bootstrapping, also write the roster here")
     ap.add_argument("--idea", required=True, help="sample:A|B|C, P01..P09, @file or text")
-    ap.add_argument("--out", type=Path, default=Path("outputs/dev"), help="parent directory for the run")
+    ap.add_argument("--input-id", help="the brief's input id (default: derived from --idea)")
+    ap.add_argument("--deliver", action="store_true", help="write <out>/<input_id>/ (default out: outputs), trace in trace/")
+    ap.add_argument("--out", type=Path, help="parent directory for the run (default outputs/dev, or outputs with --deliver)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -64,14 +73,25 @@ async def main() -> int:
                 args.save_roster.write_text(pack.roster.model_dump_json(indent=2), encoding="utf-8")
 
         run_id = new_run_id(source)
-        run_dir = args.out / run_id
-        # The roster used, next to the outputs: rosters are not reproducible, so keep the one that ran.
-        run_dir.mkdir(parents=True, exist_ok=True)
-        (run_dir / "roster.json").write_text(pack.roster.model_dump_json(indent=2), encoding="utf-8")
-        state = RunState(run_id=run_id, pack_id=pack.pack_id, idea=idea, idea_source=source)
-        print(f"run {run_id} -> {run_dir}", flush=True)
+        input_id = args.input_id or derive_input_id(source)
+        if args.deliver:
+            run_dir = (args.out or Path("outputs")) / input_id
+            trace_dir = run_dir / TRACE_DIR
+            # A new run replaces the input's folder: no file of an older run may survive next to it.
+            for name in (VERDICT_FILE, PLAN_FILE, LOG_FILE, BRIEF_FILE):
+                (run_dir / name).unlink(missing_ok=True)
+        else:
+            run_dir = (args.out or Path("outputs/dev")) / run_id
+            trace_dir = run_dir
+        # The roster used, next to the state: rosters are not reproducible, so keep the one that ran.
+        trace_dir.mkdir(parents=True, exist_ok=True)
+        (trace_dir / "roster.json").write_text(pack.roster.model_dump_json(indent=2), encoding="utf-8")
+        state = RunState(
+            run_id=run_id, pack_id=pack.pack_id, idea=idea, idea_source=source, input_id=input_id, input_ref=input_ref(source),
+        )
+        print(f"run {run_id} ({input_id}) -> {run_dir}", flush=True)
         try:
-            await run_idea(provider, pack, state, run_dir, router=Router.from_env(provider))
+            await run_idea(provider, pack, state, run_dir, router=Router.from_env(provider), trace_dir=trace_dir)
         except RunFailed as e:
             print(f"RUN FAILED: {e}", file=sys.stderr)
         report(state, run_dir)
@@ -87,7 +107,7 @@ def report(state: RunState, run_dir: Path) -> None:
     chair = sum(1 for t in state.turns if t.agent == "chair")
     print(f"\nstatus {state.status}; verdict {state.verdict_label} ({state.verdict_method})")
     print(f"turns {ok} ok / {len(state.turns)} ({chair} by the chair); prompt {prompt} tokens ({cached} cached); completion {completion}; ${cost:.4f}")
-    by_status = {s: sum(1 for i in state.issues if i.status == s) for s in ("open", "answered", "resolved", "data_gap")}
+    by_status = {s: sum(1 for i in state.issues if i.status == s) for s in ("open", "answered", "resolved", "data_gap", "infeasible")}
     print(f"issues {len(state.issues)} {by_status} ({len(state.open_issues('blocking'))} blocking open)")
     routed = {w: sum(1 for q in state.questions if q.chosen_by == w) for w in ("decider", "chair")}
     print(f"questions {len(state.questions)} (routed by {routed}); skipped {state.skipped}")
@@ -99,10 +119,14 @@ def report(state: RunState, run_dir: Path) -> None:
     for e in state.events:
         print(f"  event: {e}")
     print(f"outputs: {', '.join(state.outputs) or '(none)'} in {run_dir}")
-    if (run_dir / "verdict.json").exists():
-        v = json.loads((run_dir / "verdict.json").read_text(encoding="utf-8"))
+    warned = sum(len(t.warnings) for t in state.turns)
+    if warned:
+        print(f"wording problems accepted on a last attempt: {warned}")
+    if (run_dir / VERDICT_FILE).exists():
+        v = json.loads((run_dir / VERDICT_FILE).read_text(encoding="utf-8"))
         for r in v["reasons"]:
-            print(f"  reason: {r['text']} {[n['id'] for n in r['numbers']]}")
+            print(f"  reason ({r['effect']}): {r['finding']} {[n['id'] for n in r['numbers']]}")
+        print(f"  changes needed: {len(v['changes_needed'])}; blocking issues: {len(v['blocking_issues'])}")
 
 
 if __name__ == "__main__":

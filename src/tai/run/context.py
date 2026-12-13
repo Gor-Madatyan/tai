@@ -31,11 +31,13 @@ RULES = """\
 - Write in English, even when the input or the documents are in Russian.
 - Use only the idea text, the documents and what you are told in this conversation. Do not \
 invent facts, suppliers, prices or figures. Where data is missing, say so: add a number with \
-kind `missing` and say what data or test would give it.
+kind `missing` and say in `explanation` which test, quote or data would give it.
 - Every number you state goes into `numbers` with a short local id (n1, n2, ...; code turns it \
-into a ledger id), value, unit, kind and \
-source. Claims and payload fields refer to numbers by id in `number_ids`; to reuse a number that \
-already has a ledger id (e.g. t003.n1), cite that id instead of adding it again.
+into a ledger id), value, unit, kind, source and explanation. A `fact` names the pack file and \
+the row, id or section it is read from; code checks that the file exists. A figure no file \
+states is an `inference` (explanation: how it is worked out), an `assumption` (explanation: why \
+this value) or `missing`. Claims and payload fields refer to numbers by id in `number_ids`; to \
+reuse a number that already has a ledger id (e.g. t003.n1), cite that id instead of adding it again.
 - Raise a problem as an issue; change an issue's status only with evidence. Refer to issues by id (I1, I2, ...).
 - Stay in your own area, as your system prompt defines it.
 - Never suggest contacting any company or supplier named in the data."""
@@ -46,8 +48,12 @@ what the chair passed on to you and the answer to any question you asked. You ma
 one question in `ask_chair` when the step allows it; the chair gets you an answer. You answer \
 only to the chair.
 Issue statuses you may set: `answered` when your work addresses the issue, `data_gap` when only \
-missing data could settle it, and `resolved` only on an issue you opened; whether an answer \
-holds on any other issue is decided in review. Leave a status alone when nothing changed."""
+missing data could settle it, `infeasible` on a blocking issue whose cited facts (in \
+`number_ids`) show that no change, test or redesign can fix it, and `resolved` only on an issue \
+you opened; whether an answer holds on any other issue is decided in review. Missing data is \
+never infeasible. Leave a status alone when nothing changed.
+An issue is `about: idea` when it concerns the product idea, `about: record` when it concerns how \
+something was written down (a miscited or duplicated number, a wrong kind)."""
 
 HOW_CRITIC = """\
 You review the other agents' work. Each turn you get every turn the other agents took since your \
@@ -55,15 +61,23 @@ last one, and what the chair passed on to you. Name the agent each problem comes
 (`against_agent`: an expert or yourself, never the chair). You may ask the chair one question in \
 `ask_chair` when the step allows it.
 Issue statuses you may set: `resolved` when an answer holds, `data_gap` when only missing data \
-could settle the issue, and `open` to reopen an `answered` or `data_gap` issue whose answer does \
-not hold. Never `answered`: that is the experts' status. Leave a status alone when nothing changed."""
+could settle the issue, `infeasible` on a blocking issue whose cited facts show no change can fix \
+it, and `open` to reopen an `answered`, `data_gap` or `infeasible` issue that does not hold. Never \
+`answered`: that is the experts' status. Leave a status alone when nothing changed.
+A problem with the idea is `about: idea`; a problem with the record (a miscited, duplicated or \
+mislabelled number, an unclear wording) is `about: record`, never blocking. Code sets the verdict \
+from the statuses: an `infeasible` blocking issue makes it not_valid, any other standing blocking \
+issue makes it valid_with_changes."""
 
 HOW_CHAIR = """\
 You run the process; code enforces it. You open each phase with a note for each member, and \
 after each turn you moderate: you pass each agent what it needs to know (experts know only you, \
 so never name another agent to an expert), assign new issues, route questions, and choose who \
-speaks next. You decide the verdict at the end of the debate. You add no facts of your own: \
-cite issue ids and ledger number ids, and code inserts them word for word."""
+speaks next. At the end of the debate code sets the verdict label from the issue list and you \
+write the reasons, the changes and the positions; at the end of the plan you write its summary. \
+You add no facts of your own: cite issue ids and ledger number ids, and code inserts them word for \
+word. The texts that reach the outputs are short plain findings: no hedging, no verdict words, \
+no ids or agent names in the text."""
 
 # What a phase is, as an expert is told it (the full purpose texts name the other agents).
 EXPERT_PHASE_TEXT = {
@@ -202,7 +216,8 @@ def issue_line(i: Issue, viewer: str, s=lambda x: x) -> str:
         line = f"- {i.id} [{', '.join(tags)}] {s(i.title)}: {s(i.detail)}"
     else:
         against = f" against `{i.against_agent}`" if i.against_agent else ""
-        line = f"- {i.id} [{i.severity}, {i.status}] opened by `{i.opened_by}`{against}: {i.title}: {i.detail}"
+        about = ", about the record" if i.about == "record" else ""
+        line = f"- {i.id} [{i.severity}, {i.status}{about}] opened by `{i.opened_by}`{against}: {i.title}: {i.detail}"
     if i.status != "open" and i.history:
         line += f" (last: {i.history[-1].action}: {s(i.history[-1].note)})"
     return line
@@ -211,7 +226,8 @@ def issue_line(i: Issue, viewer: str, s=lambda x: x) -> str:
 def number_line(x: LedgerNumber, viewer: str, s=lambda v: v) -> str:
     value = "missing" if x.value is None else f"{x.value:.10g} {x.unit}"
     by = "" if agent_role(viewer) == "expert" else f"; by `{x.by_agent}`"
-    return f"- {x.id}: {s(x.label)} = {value} ({x.kind}; {s(x.source)}{by})"
+    why = f"; {s(x.explanation)}" if x.explanation else ""
+    return f"- {x.id}: {s(x.label)} = {value} ({x.kind}; {s(x.source)}{why}{by})"
 
 
 def render_turn(t: TurnRecord, viewer: str) -> str:
@@ -225,12 +241,13 @@ def render_turn(t: TurnRecord, viewer: str) -> str:
         lines.append("Numbers:")
         for n in msg["numbers"]:
             value = "missing" if n["value"] is None else f"{n['value']:.10g} {n['unit']}"
-            lines.append(f"- {n['id']}: {n['label']} = {value} ({n['kind']}; {n['source']})")
+            why = f"; {n['explanation']}" if n.get("explanation") else ""
+            lines.append(f"- {n['id']}: {n['label']} = {value} ({n['kind']}; {n['source']}{why})")
     if msg.get("issues_opened"):
         lines.append("Issues opened:")
         for i in msg["issues_opened"]:
             against = f" against `{i['against_agent']}`" if i.get("against_agent") else ""
-            lines.append(f"- {i['id']} [{i['severity']}]{against}: {i['title']}: {i['detail']}")
+            lines.append(f"- {i['id']} [{i['severity']}, about the {i.get('about', 'idea')}]{against}: {i['title']}: {i['detail']}")
     if msg.get("issue_updates"):
         lines.append("Issue updates:")
         lines += [f"- {u['issue_id']} -> {u['status']}: {u['note']}" for u in msg["issue_updates"]]

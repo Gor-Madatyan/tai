@@ -1,6 +1,8 @@
 # Current state: what the runs show
 
-**These measurements are of the old speaking model** (concurrent steps, `needs`, votes, one shared transcript), which the sequential, chair-led model ([speaking-model.md](speaking-model.md)) has replaced. They are the baseline that the first runs of the new model will be compared with (to-do item 1 in [handoff.md](handoff.md)). New measurements will be added here after those runs.
+**Label names:** these runs used `conditional`, which is now `valid_with_changes` (the brief's name), and their output files have the old format.
+
+**These measurements are of the old speaking model** (concurrent steps, `needs`, votes, one shared transcript), which the sequential, chair-led model ([speaking-model.md](speaking-model.md)) has replaced. They are the baseline that the first runs of the new model were compared with (see [handoff.md](handoff.md#first-smoke-runs-1312) and [the analysis of those runs](handoff.md#output-format-and-the-verdict-rule-1312)). The runs in the new output format are measured in [handoff.md](handoff.md#smoke-run-of-the-new-format-1312).
 
 Everything on this page is measured from the run dirs in `outputs/dev/` (gitignored) at commit `4db158a`. The runs used the **smoke profile**: one roster, every agent on `meta/muse-ember-1.1:free`, with deepseek as the creator. Numbers like these depend on the model, so recheck them on the dev or prod profile before acting on them. The measuring scripts read `state.json`, `roster.json` and the output files. Nothing on this page quotes the confidential data.
 
@@ -103,7 +105,7 @@ The system prompt adds about 1.2K characters and the JSON schema 3–4K.
 
 ## Quality observations
 
-1. **The verdict barely separates ideas.** 9 of 12 runs are `conditional`, and in each of them every expert voted `conditional`. Each run ended with 10–16 blocking issues open. Most are "data missing": no price, no lab test, no standard named. More data could fix them, but they are marked `blocking`, so the debate never closes them. This is to-do 2 under "To do after the new model works" in [handoff.md](handoff.md).
+1. **The verdict barely separates ideas.** 9 of 12 runs are `conditional`, and in each of them every expert voted `conditional`. Each run ended with 10–16 blocking issues open. Most are "data missing": no price, no lab test, no standard named. More data could fix them, but they are marked `blocking`, so the debate never closes them. Since 13.12 code sets the label from the issue list, and missing data that blocks the idea gives `valid_with_changes` with a change needed (see [handoff.md](handoff.md#output-format-and-the-verdict-rule-1312)).
 2. **The debate never ends early.** In all 10 debated runs, all 3 rounds ran (18 round turns), because some blocking issue was always open. Every expert spoke in every round, whether or not an open issue concerned it.
 3. **The ledger is mostly `missing`.** 41–71 of 76–136 numbers per run are `missing`, inference is rare (1–16), and assumptions are almost never used (1 in all 12 runs). The agents follow "invent nothing" so strictly that `unit_economics` has almost nothing to compute with, and its votes cite 3–6 blocking issues, usually the most of any expert.
 4. **The critic is the most active issue opener** (9–18 issues per run), but in the debate it has no structured payload, and in the plan it gets one review pass with no re-review after `revise`.

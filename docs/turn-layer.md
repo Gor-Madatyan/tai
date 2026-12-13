@@ -6,7 +6,7 @@ A turn is one agent speaking once in one step. Every LLM call in a run, apart fr
 run_turn(agent, phase, step, ask=, rules=, extra=, question=)
   ├─ step_spec(phase, step, agent)        task / payload / envelope       (schema.py)
   ├─ state.check_caps(...)                CapReached before any call      (state.py)
-  ├─ message_model(spec, ask) → strict_json_schema(...)                   (schema.py)
+  ├─ message_model(spec, ask, plan fields it owns) → strict_json_schema(...) (schema.py)
   ├─ n = state.start_turn(); count_turn(...)
   ├─ pool = state.pools[agent] (or a new one)
   ├─ text, delivered = turn_message(...)  from the agent's inbox          (context.py)
@@ -22,6 +22,7 @@ run_turn(agent, phase, step, ask=, rules=, extra=, question=)
        ├─ not valid JSON (a broken completion) → next attempt on base
        ├─ _check: pydantic? state.normalize_message, then state.check_message(rules)?
        │     problems → base + [assistant: bad reply, user: "fix these"], next attempt
+       │     only wording problems on the last attempt → accept, keep them in record.warnings
        └─ ok → state.apply_turn(...) → pool += [user: text, assistant: applied reply]
                                       → deliver(): drop delivered inbox items
      state.turns.append(record)
@@ -45,18 +46,18 @@ Code: [run/turn.py](../src/tai/run/turn.py), [run/schema.py](../src/tai/run/sche
 | intake | `normalize` | chair | `brief` |
 | any | `open` | chair | `phase_opening {openings[{agent, text, issue_ids, number_ids}]}` |
 | any | `moderate` | chair | `moderation {notes[], assignments[], issue_updates[], route, next}` |
-| screen | `checks` | expert | `screen_check {result, checks[]}` |
+| screen | `checks` | expert | `screen_check {checks[]}` (no overall result: code derives it, any `fail` check fails the screener) |
 | screen | `critic_review` | critic | `fail_reviews[{agent, confirmed, reason}]` |
 | debate | `openings`, `rounds` | expert | `position {leaning, reasoning}` |
 | debate | `review` | critic | none |
 | verdict | `critic_final` | critic | `final_opinion {label, reasons[]}` |
 | verdict | `final_question` | chair | `final_question {question \| null}` |
-| verdict | `final_answer` | expert | `final_answer {text, leaning}` |
-| verdict | `decide` | chair | `decision {label, reasons[], conditions[], open_questions[], positions[]}` |
-| verdict | `explain` | chair | `explanation` (only after a confirmed screen fail) |
-| plan | `drafts`, `revise` | expert | `section` |
+| verdict | `final_answer` | expert | `final_answer {text, leaning}`, envelope `no_issues` (summary, claims, numbers; no issues opened or updated, since the critic's final review is over) |
+| verdict | `decide` | chair | `decision {reasons[{finding, issue_ids, number_ids}], changes[{type, action, issue_ids, number_ids}], positions[{agent, stance, statement, issue_ids, number_ids}]}`. Code has set the label already. |
+| verdict | `explain` | chair | `explanation {reasons[]}` (only after a confirmed screen fail) |
+| plan | `drafts`, `revise` | expert | `section`: exactly the plan fields the agent owns (`section_model`) |
 | plan | `critic_review`, `critic_rereview` | critic | none |
-| plan | `assemble` | chair | `plan {summary, section_order[], milestones[], open_points[]}` |
+| plan | `assemble` | chair | `plan {summary, number_ids}` |
 | any | `answer` | expert or critic | `answer {question_id, text}` |
 
 ## The message schema
@@ -65,14 +66,14 @@ Code: [run/turn.py](../src/tai/run/turn.py), [run/schema.py](../src/tai/run/sche
 
 - `summary`;
 - `claims[{text, number_ids}]`;
-- `numbers[{id, label, value, unit, kind, source}]`;
-- `issues_opened[{title, detail, severity}]`. The critic's issues also have `against_agent`; experts know no other agents, so theirs cannot. In the critic's schema `against_agent` is an enum of the roster's experts and the critic (or null). The roster is fixed for a run, so the schema does not change from turn to turn.
-- `issue_updates[{issue_id, status, note}]`;
+- `numbers[{id, label, value, unit, kind, source, explanation}]`. A `fact`'s source names the pack file and the row, id or section; `explanation` is empty. For the other kinds, `explanation` says how (inference), why (assumption) or what would resolve it (missing);
+- `issues_opened[{title, detail, severity, about}]`. `about` is `idea` (a problem with the product idea) or `record` (a problem with how the team wrote something down: a miscited, duplicated or mislabelled number). Record issues are minor. The decision checker excludes them from reasons and changes, but the critic’s opinion can still cite them. The critic's issues also have `against_agent`; experts know no other agents, so theirs cannot. In the critic's schema `against_agent` is an enum of the roster's experts and the critic (or null). The roster is fixed for a run, so the schema does not change from turn to turn.
+- `issue_updates[{issue_id, status, note, number_ids}]`. Status is one of `open`, `answered`, `resolved`, `data_gap`, `infeasible`;
 - `ask_chair: str | null`, only when the turn allows a question (the `ask` flag).
 
 **The chair's envelope** is `summary` alone, plus `numbers` at intake for the input's figures. The chair adds no facts, so its work is all in the payload.
 
-`message_model(spec, ask)` builds one pydantic model per step and flag. `strict_json_schema` turns it into the strict shape structured output wants: references inlined, every property required, no extra properties.
+`message_model(spec, ask, plan_fields)` builds one pydantic model per step, flag and, for a plan section, set of owned plan fields. Each agent's section schema is fixed for the run, so it does not disturb the prompt cache. `strict_json_schema` turns it into the strict shape structured output wants: references inlined, every property required, no extra properties.
 
 ## Pools and the turn message
 
@@ -114,20 +115,27 @@ A reply that is not valid JSON is a **broken completion**, not a misunderstandin
 2. [`state.normalize_message`](../src/tai/run/state.py) fixes, in place, slips whose intent is clear, instead of spending a retry on them. Each change is listed in `TurnRecord.adjusted`:
    - an expert's `resolved` on an issue it did not open becomes `answered` (the critic decides);
    - the critic's `against_agent` that is not an expert or the critic becomes null (the chair assigns the issue);
-   - the chair's `call_critic` when the critic cannot be called becomes `continue`.
-3. [`state.check_message`](../src/tai/run/state.py) with the turn's `TurnRules`. The orchestrator sets these per turn: phase members, the question to route and its allowed targets, the experts that may be skipped, whether `end_phase` is allowed, whether the critic can be called, the question being answered, the failing screeners, the debaters who need a position, and the agents with a plan section.
+   - the chair's `call_critic` when the critic cannot be called becomes `continue`;
+   - a blocking issue `about: record` becomes minor;
+   - in the plan, a status change to an issue opened before the plan becomes a note (the status stays): the verdict rests on those statuses, so they are settled. Every plan step's task text says so;
+   - a fact's source `input` becomes the input's place (`RunState.input_ref`: the profile's path, or `data/05_sample_inputs.md, Idea B`), or `idea text` for an idea typed by a person; a pack file named without its `data/` prefix gets it.
+3. [`state.check_message`](../src/tai/run/state.py) with the turn's `TurnRules`. The orchestrator sets these per turn: phase members, the question to route and its allowed targets, the experts that may be skipped, whether `end_phase` is allowed, whether the critic can be called, the question being answered, the failing screeners, the debaters who need a position, and whether `infeasible` may still be set. `run_turn` adds the pack's files, for the source checks, and the turn's phase and number.
 
 `check_message` rejects:
 
-- **numbers:** duplicate local number ids; a local id that is already a ledger id; `value: null` without kind `missing`, or a value with kind `missing`; an empty `source`; any `number_ids` entry that is neither a local id nor a ledger id;
+- **numbers:** duplicate local number ids; a local id that is already a ledger id; local ids that collide once renamed (`n1` and `t001.n1` in turn 1); `value: null` without kind `missing`, or a value with kind `missing`; an empty `source`; any `number_ids` or `number_id` entry that is neither a local id nor a ledger id;
+- **fact sources:** a `fact` whose source names a file that is not in the pack, or names no pack file at all (and is not `idea text`). A figure no file states is an inference, an assumption or missing;
+- **explanations:** an `inference`, `assumption` or `missing` number with an empty `explanation`;
 - **issue references:** any `issue_ids` entry that is not an issue id;
 - **issue updates against the status rules.** An update that keeps the issue's current status is not a change: it is accepted and recorded as a `note` event in the issue's history.
 
   | Who | May set |
   |---|---|
-  | expert | `answered`, `data_gap`, and `resolved` only on an issue it opened; never on a resolved issue |
-  | critic | `resolved`, `data_gap`, and `open` (reopen) on an `answered` or `data_gap` issue |
-  | chair | `data_gap`, in moderation |
+  | expert | `answered`, `data_gap`, `infeasible`, and `resolved` only on an issue it opened; never on a resolved or infeasible issue |
+  | critic | `resolved`, `data_gap`, `infeasible`, and `open` (reopen) on an `answered`, `data_gap` or `infeasible` issue |
+  | chair | `data_gap`, in moderation, only on an `open` or `answered` issue; in the plan only on an issue the plan opened |
+
+  `infeasible` is allowed only on a blocking issue about the idea, only with at least one `fact` number in the update's `number_ids`, and never after the critic's final review (in the plan phase too).
 
 - **`phase_opening`:** an opening list that is not exactly one per phase member other than the chair;
 - **`moderation`:**
@@ -135,22 +143,36 @@ A reply that is not valid JSON is a **broken completion**, not a misunderstandin
   - a note to an expert that names another agent;
   - an assignment to a non-member or of an unknown issue;
   - a missing or invalid `route` when a question waits: the target must be an allowed target, or `chair` with an answer;
-  - `skip_agent` naming an agent that cannot be skipped (the critic never can);
+  - `skip_agent` naming an agent that cannot be skipped: the critic never can, and in the debate and the plan's drafting an expert only after it has spoken in the phase. The moderation text lists who may be skipped;
   - `end_phase` while it is not allowed (the reason is sent back);
   - `call_critic` when the critic cannot be called;
-- **`screen_check`:** `result == fail` without a failing check;
+- **`screen_check`:** no check at all; a `fail` check that cites no `fact` or `inference` number (missing data is `unknown`);
 - **`fail_reviews`:** a list that is not exactly one review per failing screener;
 - **`answer`:** a `question_id` that is not the question being answered;
-- **`decision`:**
+- **`decision`** (the label is `computed_label()`):
   - positions that are not exactly one per debater;
-  - `valid` while a blocking issue is `open`;
-  - `conditional` without a condition;
-  - `not_valid` without a reason that cites an issue or a number;
-- **`plan`:** a `section_order` that names an agent without a section, or names none.
+  - no reason, or a reason that cites neither an issue nor a number;
+  - reasons that do not cite, together, every `infeasible` blocking issue (for `not_valid`) or every standing blocking issue (for `valid_with_changes`);
+  - for `valid_with_changes`: a change that cites no issue, or an issue that is not standing; changes that do not cite, together, every standing blocking issue;
+  - changes for `not_valid` or `valid`;
+  - a reason or change citing a record issue;
+- **`explanation`:** no reason, or a reason that cites no number;
+- **`section`:** a `missing` capacity target (choose a labelled assumption instead); a competitor price that is not a `fact`; an equipment `data_id` that appears in no data file;
+- **wording** in selected output fields, excluding issue details and the critic’s opinion. The checked fields include reasons' findings, changes' actions, positions' statements, the plan summary and the plan fields' texts. [run/lint.py](../src/tai/run/lint.py) rejects:
+  - verdict words (valid, not valid, conditional, ...): code sets the label;
+  - internal ids in the text (ledger ids, issue and question ids, agent ids): they belong in the id lists;
+  - hedging (may, might, possibly, likely, ...);
+  - Cyrillic;
+  - more words than the field allows (40 for a finding, action or statement, 80 for the summary);
+  - a quantity that is not the value of a number the text cites. Integers up to 10 (counts), years, and codes such as GOST 33487-2015 or EQ-0015 are exempt, unless a money or physical unit goes with the figure: `7 USD`, `$7` and `25kg` need a cited number.
+
+  Claims skip the hedge and quantity checks, and names and machine types skip the quantity check. Every wording problem starts with `wording:`.
 
 Besides `normalize_message`, two safety nets fix rather than reject: `fill_title` derives a missing issue title from the detail, and the token floor raises small budgets (`apply_token_floors` at bootstrap, and again at every turn, so older rosters get it too). The floors are 4000, 8000 and 12000 tokens for low, medium and high reasoning effort: expert turns of 4–8K completion tokens are normal, and a cut-off reply costs a whole retry.
 
 ## Retries
+
+The [offline audit and implementation plan](harness-determinism.md) documents gaps in status and wording checks and proposes removing retries. The behavior below is still active.
 
 | Outcome of an attempt | Next attempt |
 |-----------------------|--------------|
@@ -160,6 +182,7 @@ Besides `normalize_message`, two safety nets fix rather than reject: `fill_title
 | Cut off (`finish_reason == "length"`) | The base messages, budget doubled (capped at 32 000) |
 | Not valid JSON (a broken completion) | The base messages, same budget |
 | Schema or state problems | A **temporary copy**: base + `[assistant: bad reply, user: "rejected, fix: ..."]`. Only the latest rejection is kept. The pool is not touched. |
+| Only wording problems, on the last attempt | Accepted; the problems are kept in `TurnRecord.warnings`. A wording slip should not fail a chair turn, and with it the run. `scripts/run_idea.py` reports the count. |
 
 After 3 attempts the turn is recorded with status `failed` and `TurnFailed` is raised. Token usage, including cached and cache-write tokens, is summed over attempts in `TurnRecord.usage`. Rejected raw replies are kept, truncated to 20K characters, in `TurnRecord.rejected` for audit. They never enter a pool.
 
@@ -167,9 +190,9 @@ After 3 attempts the turn is recorded with status `failed` and `TurnFailed` is r
 
 [`state.apply_turn`](../src/tai/run/state.py) folds a reply into the run state:
 
-- **Numbers.** Local ids are renamed to `t<NNN>.<local>` everywhere in the message, including inside every `number_ids`. They are then added to the ledger with `by_agent` and `turn`. Numbers are never merged.
+- **Numbers.** Local ids are renamed to `t<NNN>.<local>` everywhere in the message, including inside every `number_ids` and `number_id`. They are then added to the ledger with `by_agent` and `turn`. Numbers are never merged.
 - **Numbers** whose local id already carries this turn's prefix (`t011.n1` in turn 11) keep it, so no id is renamed twice.
-- **Issues opened** get id `I<k>`, the `phase`, `opened_by`, `against_agent` (critic only; the chair assigns the rest) and a history event.
+- **Issues opened** get id `I<k>`, the `phase`, `opened_by`, `about`, `against_agent` (critic only; the chair assigns the rest) and a history event.
 - **Issue updates** change the status and add a history event.
 - **`phase_opening` and `moderation` notes** go to the addressed agents' inboxes. Moderation `assignments` set `against_agent`, and its `issue_updates` mark data gaps.
 - **Inboxes.** The turn goes into the chair's inbox, unless the chair took it. It also goes into the critic's inbox, unless the critic took it or it is the intake turn.
@@ -192,14 +215,14 @@ Every request carries `session_id = "<run_id>:<agent>"`, so OpenRouter keeps the
 
 `state.json` holds the whole `RunState`:
 
-- the idea and the brief;
+- the idea, its `input_id` and `input_ref`, and the brief;
 - the ledger, and the issues with their history;
 - the questions, with their routing log;
-- the turns, each with its processed message, errors, rejected replies, the slips code fixed (`adjusted`) and usage;
+- the turns, each with its processed message, errors, rejected replies, the slips code fixed (`adjusted`), the wording problems accepted on a last attempt (`warnings`) and usage;
 - the pools (without the system prompt and the first message), the inboxes and the skipped experts;
 - the turn counts, status, error and events;
-- the screen fails, the critic's final opinion, the final question, the verdict, and the list of output files.
+- the screen fails, the critic's final opinion, the final question, the debate passes, the verdict, and the list of output files.
 
 It is written once, when the run ends or fails.
 
-`state.json` contains the idea text, the agents' quotes from `data/` and every pool, so it is **confidential** in the same way `data/` is. See CLAUDE.md and [handoff.md](handoff.md) before committing any `outputs/<run_id>/`.
+`state.json` contains the idea text, the agents' quotes from `data/` and every pool, so it is **confidential** in the same way `data/` is. A deliverable run therefore writes it to `outputs/<input_id>/trace/`, which `.gitignore` excludes (see [run-lifecycle.md](run-lifecycle.md#outputs)). States written before the label rename (`conditional`) no longer load.

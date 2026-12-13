@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 from tai.api.deps import Provider
 from tai.api.pack import _active
 from tai.run import Router, RunFailed, RunState, run_idea
+from tai.run.outputs import derive_input_id
 from tai.run.state import STATE_FILE
 
 log = logging.getLogger(__name__)
@@ -35,7 +36,11 @@ def runs_dir() -> Path:
 
 class RunIn(BaseModel):
     idea: str = Field(min_length=1, description="The idea: a product profile or a short note, any language.")
-    idea_source: str = Field("api", description="Where the idea came from, e.g. a file name. Recorded in the outputs.")
+    idea_source: str = Field(
+        "api",
+        description="Where the idea came from, e.g. a pack path such as data/01_product_profiles/P01_face_clay_mask.md. Recorded in the outputs.",
+    )
+    input_id: str | None = Field(None, description="The brief's input id (P01, IDEA-B, ...). Default: derived from idea_source.")
 
 
 router = APIRouter(prefix="/runs", tags=["runs"])
@@ -51,7 +56,11 @@ async def start_run(body: RunIn, request: Request, provider: Provider) -> dict:
         raise HTTPException(409, f"run {run_id} already exists; retry in a second")
     run_dir.mkdir(parents=True)
     (run_dir / "roster.json").write_text(pack.roster.model_dump_json(indent=2), encoding="utf-8")
-    state = RunState(run_id=run_id, pack_id=pack.pack_id, idea=body.idea, idea_source=body.idea_source)
+    state = RunState(
+        run_id=run_id, pack_id=pack.pack_id, idea=body.idea, idea_source=body.idea_source,
+        input_id=body.input_id or derive_input_id(body.idea_source),
+        input_ref=body.idea_source if body.idea_source.startswith("data/") else "",
+    )
     live: dict[str, RunState] = request.app.state.live_runs
     live[run_id] = state
 
@@ -101,7 +110,15 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
         "verdict_method": state.verdict_method,
         "questions": len(state.questions),
         "events": state.events,
-        "outputs": {
-            name: json.loads((run_dir / name).read_text(encoding="utf-8")) for name in state.outputs
-        },
+        "outputs": {name: _read_output(run_dir / name) for name in state.outputs},
     }
+
+
+def _read_output(path: Path) -> Any:
+    """A JSON file parsed, agent_log.jsonl as a list of lines, brief.md as text."""
+    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".json":
+        return json.loads(text)
+    if path.suffix == ".jsonl":
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+    return text

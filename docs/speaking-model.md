@@ -78,7 +78,7 @@ Code fills `Issues the chair cited` and `Numbers the chair cited` from the ids i
 ```
 intake:  chair normalize
 screen:  chair open
-         -> screeners' checks, concurrently (screen.parallel, the default) or in creator order
+         -> screeners' checks, in creator order (concurrently if screen.parallel is set)
          -> critic review (always): confirm or reject each fail; may open issues on passes for the debate
          -> confirmed fail: verdict, D1 path
 
@@ -99,7 +99,7 @@ verdict: D1 path:  chair explain (the label is forced to not_valid by code)
          else:     critic final opinion
                    -> chair final question (optional)
                    -> debate experts answer it, at the same time (independent answers)
-                   -> chair decide
+                   -> code sets the label from the issue list -> chair writes reasons, changes, positions
 
 plan:    (skipped when the label is not_valid)
          chair open
@@ -108,12 +108,12 @@ plan:    (skipped when the label is not_valid)
          -> critic review of all drafts -> chair moderation (assigns the critic's issues)
          -> revise: only planners with open plan-phase issues against them, in order, with moderation
          -> critic re-review of the revised sections
-         -> chair assemble
+         -> chair writes the summary; code assembles plan.json from the planners' fields
 ```
 
 Notes on the flow:
 
-- **No moderation in screen (D12).** The screen is a cheap gate: screeners check at once (`screen.parallel`, on by default since the first smoke runs; `false` runs them in order), and then the critic reviews. The critic now always runs at the end of the screen, because decision 11 says code calls it at the end of every phase. It confirms or rejects every fail, and it may open issues on passes, which carry into the debate.
+- **No moderation in screen (D12).** The screen is a cheap gate: screeners check in the creator's order (`screen.parallel: true` runs them at once; it was the default from the first smoke runs until the determinism review on 13.12 turned it off), and then the critic reviews. Code derives each screener's result from its checks: any `fail` check, which must cite a fact or inference, fails it. The critic now always runs at the end of the screen, because decision 11 says code calls it at the end of every phase. It confirms or rejects every fail, and it may open issues on passes, which carry into the debate.
 - **The critic's final opinion is its end-of-debate call (D7).** The debate ends and the verdict phase begins with the critic's final opinion. One critic turn does both jobs: it updates issue statuses and recommends a label. Two critic turns in a row would repeat each other.
 - **`end_phase`** is accepted only when no blocking issue has status `open`. In the debate it is also rejected until every debater who was not skipped has spoken at least once (D17). A reached cap ends the phase whatever the chair says.
 - **`next` is applied only when no question is pending.** During a question chain, a `next` other than `continue` is ignored and logged.
@@ -147,7 +147,7 @@ Checks (code rejects the reply and the chair retries):
 - Every `agent` and `against_agent` is a member of the phase. A note is never addressed to the chair itself.
 - A note to an expert does not contain another agent's id.
 - `route` is required exactly when a question is waiting for a route. Its target is a member, not the asker, and has turns left. `"chair"` needs `answer` text.
-- `skip_agent` names a phase expert. It cannot skip the critic.
+- `skip_agent` names a phase expert that has already spoken in the phase. It cannot skip the critic.
 - `end_phase` is checked as described above.
 - Every cited issue id and number id exists.
 
@@ -177,40 +177,53 @@ Checks (code rejects the reply and the chair retries):
 | `answered` | addressed with evidence, not yet accepted | any expert |
 | `resolved` | the answer is accepted | the critic, or the agent that opened the issue |
 | `data_gap` | cannot be settled with the data in the pack | any agent, the chair included, with a note on what data would settle it |
+| `infeasible` | the cited facts show that no change, test or redesign can fix it | any expert or the critic, on a blocking issue about the idea, with at least one `fact` number; not after the critic's final review. The critic may reopen it |
+
+Every issue is also `about: idea` (the product idea) or `about: record` (how the team wrote something down: a miscited, duplicated or mislabelled number). Record issues are minor and do not affect the label. The [offline audit](harness-determinism.md#what-the-handoff-understates) found record references in the critic’s opinion.
 
 - **Updates.** `issues_resolved` becomes `issue_updates: [{issue_id, status, note}]`. Code checks the "who may set it" column (D9). An expert cannot change an issue that is already `resolved`, and the critic does not set `answered`. Each issue records the `phase` it was opened in.
 - **Assignment.** Experts cannot set `against_agent` (they know no other agents). The critic may set it, and the chair assigns it in moderation. The moderation prompt lists the unassigned issues opened since the chair's last turn, so an issue about the idea in general is not repeated in every moderation turn.
-- **Blocking.** Only blocking issues with status `open` block `end_phase`. Issues with status `data_gap` or still `open` that the chair's decision does not mention are added to `verdict.json` by code.
+- **Blocking.** Only blocking issues with status `open` block `end_phase`. The verdict is set from the issue list (see below).
 
 ## The verdict
 
 | Step | Agent | Payload |
 |---|---|---|
-| `critic_final` | critic | `final_opinion: {label, reasons: [{text, issue_ids, number_ids}]}` |
+| `critic_final` | critic | `final_opinion: {label, reasons: [{text, issue_ids, number_ids}]}`; first it settles every `answered` and `infeasible` issue |
 | `final_question` | chair | `final_question: {question: str \| null}`; null skips the next step |
-| `final_answer` | each debate expert, at the same time | `final_answer: {text, leaning}` |
+| `final_answer` | each debate expert, at the same time | `final_answer: {text, leaning}`; no issues opened or updated |
+| (code) | — | `state.verdict_label = computed_label()` |
 | `decide` | chair | `decision`: see below |
-| `explain` (D1 path only) | chair | `explanation`, as today. The label is already `not_valid` |
+| `explain` (D1 path only) | chair | `explanation: {reasons}`. The label is already `not_valid` |
+
+The labels are the brief's: `valid`, `valid_with_changes`, `not_valid`. **Code sets the label from the issue list** (D13), so the same record always gives the same verdict:
+
+| The record (issues about the idea) | Label |
+|---|---|
+| a confirmed screen fail, or a blocking issue `infeasible` | `not_valid` |
+| a blocking issue still `open`, `answered` or `data_gap` | `valid_with_changes` |
+| no blocking issue standing | `valid` |
+
+A missing test or quote that decides an issue is a change of type `lab_test` or `supplier_quote`, as in the brief's own example (heavy metals missing → valid with changes). `not_valid` needs facts that rule the idea out, not missing data.
 
 `decision`:
 
 ```
-label:          valid | conditional | not_valid
-reasons:        [Claim]          as Explanation today
-conditions:     [Claim]
-open_questions: [str]
-positions:      [{agent, stance: valid|conditional|not_valid, text, issue_ids, number_ids}]
+reasons:    [{finding, issue_ids, number_ids}]
+changes:    [{type, action, issue_ids, number_ids}]     only for valid_with_changes
+positions:  [{agent, stance: valid|valid_with_changes|not_valid, statement, issue_ids, number_ids}]
+type:       lab_test | pilot_trial | supplier_quote | market_data | regulatory_step
+            | label_change | redesign | internal_decision
 ```
 
 Checks (D13):
 
 - **Positions.** There is one position for every debate expert that had at least one successful debate turn.
-- **Citations.** Every issue id and number id exists.
-- **`valid`** is rejected while a blocking issue is `open` (the chair must mark it `data_gap`, or choose another label).
-- **`conditional`** needs at least one condition.
-- **`not_valid`** needs at least one reason that cites an issue or a number.
+- **Citations.** Code checks that references exist and excludes record issues from decision reasons and changes.
+- **Coverage.** The reasons together cite every `infeasible` blocking issue (`not_valid`) or every standing blocking issue (`valid_with_changes`). The changes together cite every standing blocking issue, and only standing issues. `not_valid` and `valid` take no changes.
+- **Wording.** Findings, actions and statements are plain: no verdict words, no ids or agent names in the text, no hedging, no quantity the text does not cite, a word limit (see [turn-layer.md](turn-layer.md#checking-a-reply)).
 
-`state.verdict_method` is `chair` or `screen_fail`. `next_phase` keeps its shape: verdict → plan unless the label is `not_valid`. The `votes` step, `VoteIn`, `Vote` and `tally_votes` are removed. The `decide` task must say when `conditional` applies: concrete conditions the team could meet. Missing data alone is a `data_gap`, not a reason for `conditional`. Tuning this is to-do item 3 in the handoff.
+`state.verdict_method` is `chair` or `screen_fail`. `next_phase` keeps its shape: verdict → plan unless the label is `not_valid`. The `votes` step, `VoteIn`, `Vote` and `tally_votes` are removed.
 
 ## Caps
 
@@ -220,7 +233,7 @@ Checks (D13):
 | `max_request_depth` | 2 (3) | 2 (3) |
 | `intake.max_turns` | 2 (80) | 2 (10) |
 | `screen.max_turns` | 8 (80) | 8 (20) |
-| `screen.parallel` | n/a | true |
+| `screen.parallel` | n/a | false |
 | `debate.max_rounds` (passes) | 3 (5) | 3 (5) |
 | `debate.max_turns` | 50 (80) | 150 (250) |
 | `verdict.max_turns` | 2 (80) | 12 (20) (D18) |
@@ -235,7 +248,7 @@ Phase caps count every turn, the chair's included. The chair moderates after eve
 - **Documents.** Every agent gets every document. `sources` and `shared_sources` keep their syntax but now mean "this agent's primary files". The creator prompt says so, and it drops "agents do not get the whole pack".
 - **System prompts.**
   - An **expert's** prompt states its scope, tells it to leave other areas alone, and does **not** name other agents or say that other experts exist. Its questions go to the chair.
-  - The **chair's** prompt describes moderation, routing and deciding the verdict.
+  - The **chair's** prompt describes moderation, routing, and writing the verdict's reasons, changes and positions (code sets the label).
   - The **critic's** prompt says it sees every turn and names the agent behind each problem.
 - **Context check.** Code reads `context_tokens` from the catalog and rejects a roster whose chair or critic model has less than 128K tokens.
 - **Catalog `rules`.** Code rewrites the catalog rules that the new model contradicts. For example, "never send the full pack to every agent; roles pull docs via tools" becomes "every agent gets all documents once, in its first message".
@@ -251,7 +264,7 @@ Phase caps count every turn, the chair's included. The chair moderates after eve
 
 - **No resume.** The run state lives in memory. `state.json` is written once, at the end of the run or when it fails. It holds the turns, issues, ledger, questions, routing log and the pools. A pool is stored without its system prompt and first message (D4): `roster.json` has the system prompt, the documents are identified by `pack_id`, and `Pool.with_brief` records whether the first message included the brief, so code can rebuild it.
 - **`GET /runs/{id}`** reads the live `RunState` from an in-memory registry on `app.state` while the run is going, and falls back to `state.json` once the run has finished.
-- **Outputs.** `verdict.json` gains `method`, `positions`, `critic_final_opinion`, `final_question`, `issues` (every issue with its phase, status and last note) and the added open and `data_gap` issues. The bare-number guard is unchanged.
+- **Outputs.** The brief's four files: `verdict.json`, `plan.json`, `agent_log.jsonl` and `brief.md`, all built by code (see [run-lifecycle.md](run-lifecycle.md#outputs)). The bare-number guard covers both JSON files.
 
 ## Risks to watch in the first runs
 
@@ -271,10 +284,18 @@ These details were settled in code and differ from, or add to, the first draft o
 
 After the first smoke runs (13.12), to cut wall time and retries:
 
-- The debaters answer the chair's final question **at the same time**, and the screen checks run concurrently by default. Both are independent turns (no agent sees the others' answers), so decision 1 (no agent speaks in parallel) is relaxed only where it changes nothing an agent sees.
+- The debaters answer the chair's final question **at the same time**. These turns are independent (no agent sees the others' answers) and change no issue, so decision 1 (no agent speaks in parallel) is relaxed only where it changes nothing an agent sees. The screen checks can run concurrently too (`screen.parallel`), but that is off by default since 13.12: a screener can update issues, and concurrent replies are checked against a state the other may change.
 - Code fixes slips whose intent is clear instead of rejecting them (`normalize_message`, see [turn-layer.md](turn-layer.md#checking-a-reply)): an expert's `resolved` on an issue it did not open becomes `answered`; the critic's issue aimed at the chair is left unassigned; the chair's `call_critic` when the critic cannot be called becomes `continue`. An update that keeps an issue's status is applied as a note.
 - In the critic's schema `against_agent` is an enum of the roster's experts and the critic. The roster is fixed for a run, so the schema stays the same between turns. The chair's `next` keeps all four actions in its schema: the allowed set changes every turn, and a changing `response_format` may break the prompt cache.
 - Each model call has a 180 s deadline; a broken (non-JSON) reply is asked again from the clean messages; the token floors went up to 4000, 8000 and 12000.
+
+After the analysis of the new-model runs (13.12): P01, sample A and sample B all came out `conditional` with reasons that began "Not valid on current evidence…", bookkeeping issues leaked into the conditions, and P02, almost the same case as P01, got `not_valid` on data gaps alone. The outputs also did not have the brief's format. So:
+
+- The labels are the brief's (`valid_with_changes` replaces `conditional`), and code sets the label from the issue list; the chair no longer chooses it. A new status, `infeasible`, carries "no change can fix this", backed by facts.
+- Issues are `about: idea` or `about: record`; record issues do not affect the label.
+- The chair writes typed reasons and changes that must cover the standing issues, and every text that reaches the outputs passes wording checks ([run/lint.py](../src/tai/run/lint.py)).
+- The plan is the brief's fields, each owned by one planner (`phases.plan.owners`); code assembles it. The chair writes only the summary.
+- Code writes `agent_log.jsonl` and `brief.md`, numbers carry `how`, `why` or `what_would_resolve_it` by kind, a fact must name a pack file, and a deliverable run writes `outputs/<input_id>/`.
 
 ## Defaults added by this page
 
@@ -289,7 +310,7 @@ These were not discussed with the user. They are applied unless the user objects
 | D10 | One question per agent per pass; the continuation turn cannot ask again | Stops question loops from eating the turn budget |
 | D11 | Code removes other agents' ids from text it inserts for experts and rejects chair notes to experts that name another agent | Decision 4: experts know only the chair |
 | D12 | No moderation in screen; the critic always reviews the screen at its end | The screen is a cheap gate; decision 11 calls the critic at the end of every phase |
-| D13 | Decision checks: `valid` needs no open blocking issue, `conditional` needs a condition, one position per debater | Keeps the chair's label consistent with the record |
+| D13 | Code sets the label from the issue list; the chair's reasons and changes must cover the standing issues; one position per debater | The same record always gives the same verdict, and the texts cannot contradict it |
 | D14 | Sticky routing with `session_id` instead of a pinned provider order | OpenRouter: a manual provider order turns sticky routing off |
 | D15 | The router is set by `TAI_ROUTER_MODEL` (default `perplexity/pplx-decider-v1.3:free`) and `TAI_ROUTER_THRESHOLD` (0.6), and sees only the question and role texts | The user confirmed the model is on OpenRouter |
 | D16 | `pack.yaml` is not among the documents agents get | It names every role, and experts must not know the other agents |

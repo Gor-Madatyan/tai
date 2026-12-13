@@ -9,7 +9,10 @@ budget (up to the roster ceiling). An empty reply, a reply that is not valid JSO
 completion: the schema is enforced, so a model that understood the task returns JSON) and a call
 that gets no reply within REQUEST_TIMEOUT are retried fresh. A reply that fails a check is sent
 back with the problems. Before the checks, `state.normalize_message` fixes slips whose intent is
-clear (they are listed in `TurnRecord.adjusted`) instead of spending a retry on them. Retries run on a temporary copy of the pool:
+clear (they are listed in `TurnRecord.adjusted`) instead of spending a retry on them. On the last
+attempt, a reply whose only problems are wording problems (tai.run.lint) is accepted and the
+problems are kept in `TurnRecord.warnings`: a wording slip should not fail a chair turn, and with
+it the run. Retries run on a temporary copy of the pool:
 only the accepted reply ever enters it, so the pool only grows and its prefix never changes.
 After MAX_ATTEMPTS the turn is recorded as failed and TurnFailed is raised. Every turn, failed or
 not, counts against the caps. The state is not saved here; the orchestrator saves it at the end.
@@ -23,11 +26,34 @@ from pydantic import ValidationError
 
 from tai.bootstrap.pack import Pack
 from tai.bootstrap.roster import MAX_MAX_TOKENS, MAX_TOKENS_FLOOR_BY_EFFORT
-from tai.inference import ChatRequest, InferenceAuthError, InferenceError, InferenceProvider, JsonSchema, Message
+from tai.inference import (
+    ChatRequest,
+    InferenceAuthError,
+    InferenceError,
+    InferenceProvider,
+    JsonSchema,
+    Message,
+)
 from tai.orchestrator.phases import CHAIR_ID, PhaseId
 from tai.run.context import chat_messages, deliver, reply_text, turn_message
-from tai.run.schema import ANSWER_STEP, message_model, step_spec, strict_json_schema, with_issue_targets
-from tai.run.state import Pool, PoolMessage, Question, RunState, TurnRecord, TurnRules, Usage, now
+from tai.run.lint import WORDING
+from tai.run.schema import (
+    ANSWER_STEP,
+    message_model,
+    step_spec,
+    strict_json_schema,
+    with_issue_targets,
+)
+from tai.run.state import (
+    Pool,
+    PoolMessage,
+    Question,
+    RunState,
+    TurnRecord,
+    TurnRules,
+    Usage,
+    now,
+)
 
 log = logging.getLogger(__name__)
 
@@ -85,8 +111,11 @@ async def run_turn(
             raise KeyError(f"an answer turn for {agent_id} needs the question it answers")
         rules.question = question
     state.check_caps(phase, agent_id, pack.phases)
+    if not rules.files:
+        rules.files = pack.files
 
-    model_cls = message_model(spec, ask=ask)
+    plan_fields = pack.phases.plan.fields_of(agent_id) if spec.payload_key == "section" else ()
+    model_cls = message_model(spec, ask=ask, plan_fields=plan_fields)
     roster_ids = {a.id for a in pack.roster.agents}
     raw_schema = strict_json_schema(model_cls)
     if spec.role == "critic":
@@ -96,6 +125,7 @@ async def run_turn(
         n=state.start_turn(), phase=phase, step=step, agent=agent_id, model=agent.model,
         status="failed", attempts=0, question_id=question.id if question else None, started=now(), finished=now(),
     )
+    rules.phase, rules.turn = phase, record.n
     state.phase = phase
     state.count_turn(phase, agent_id)
 
@@ -160,6 +190,10 @@ async def run_turn(
             messages = base
             continue
         msg, adjusted, problems = _check(data, model_cls, state, agent_id, roster_ids, rules)
+        if problems and attempt == MAX_ATTEMPTS and msg is not None and all(p.startswith(WORDING) for p in problems):
+            record.warnings = problems
+            log.warning("t%03d %s: accepted with wording problems: %s", record.n, agent_id, problems)
+            problems = []
         if not problems:
             assert msg is not None
             record.adjusted = adjusted

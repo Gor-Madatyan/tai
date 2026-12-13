@@ -2,7 +2,8 @@
 
 Experts and the critic return the same envelope (summary, claims, numbers, issues opened, issue
 updates, and on most steps one question for the chair) plus at most one step-specific payload.
-The chair adds no facts: its envelope is the summary alone (plus `numbers` at intake, for the
+The answers to the chair's final question come after the critic's final review, so their envelope
+has no issues: summary, claims and numbers only. The chair adds no facts: its envelope is the summary alone (plus `numbers` at intake, for the
 figures the input gives) and its work is in the payload. There is one pydantic model per step
 (and per "may ask" flag), and a strict JSON schema generated from it that goes to the model as
 `ChatRequest.json_schema`.
@@ -18,11 +19,22 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
-from tai.orchestrator.phases import CHAIR_ID, CRITIC_ID, PhaseId, VerdictLabel
+from tai.orchestrator.phases import (
+    CHAIR_ID,
+    CRITIC_ID,
+    PLAN_FIELDS,
+    PhaseId,
+    VerdictLabel,
+)
 
 NumberKind = Literal["fact", "inference", "assumption", "missing"]
 Severity = Literal["blocking", "minor"]
-IssueStatus = Literal["open", "answered", "resolved", "data_gap"]
+IssueStatus = Literal["open", "answered", "resolved", "data_gap", "infeasible"]
+IssueAbout = Literal["idea", "record"]
+ChangeType = Literal[
+    "lab_test", "pilot_trial", "supplier_quote", "market_data", "regulatory_step", "label_change", "redesign",
+    "internal_decision",
+]
 AgentRole = Literal["chair", "critic", "expert"]
 CHAIR_SELF = "chair"  # route target: the chair answers the question itself
 
@@ -47,9 +59,16 @@ class NumberIn(_Strict):
     )
     source: str = Field(
         description=(
-            "fact: the file path (and row or section), or `input` for the idea text; inference: the "
-            "derivation, naming the number ids used; assumption: why this value; missing: what data "
-            "or test would give it."
+            "fact: the file path and the row, id or section it is read from (e.g. "
+            "`data/03_equipment/equipment.csv, EQ-0015`), or `input` for the idea text; inference: "
+            "the files or number ids it is worked out from; assumption: what it rests on, or `none`; "
+            "missing: where it was looked for, or `none`."
+        )
+    )
+    explanation: str = Field(
+        description=(
+            "fact: empty; inference: how it is worked out; assumption: why this value was chosen; "
+            "missing: which test, quote or data would give it."
         )
     )
 
@@ -68,7 +87,14 @@ class CitedClaim(_Strict):
 class _IssueBase(_Strict):
     title: str = Field(description="Short name of the problem.")
     detail: str = Field(description="What is wrong and why it matters.")
-    severity: Severity = Field(description="blocking: the idea cannot be judged valid while this stands.")
+    severity: Severity = Field(description="blocking: the idea cannot go ahead unchanged while this stands.")
+    about: IssueAbout = Field(
+        description=(
+            "idea: a problem with the product idea itself (raw material, process, safety, law, market, "
+            "cost); record: a problem with how the team recorded something (a miscited, duplicated or "
+            "mislabelled number, an unclear wording). Record issues are never blocking and never reach the verdict."
+        )
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -92,14 +118,17 @@ class CriticIssueIn(_IssueBase):
 
 class IssueUpdate(_Strict):
     issue_id: str = Field(description="Id of an existing issue, e.g. I2.")
-    status: Literal["open", "answered", "resolved", "data_gap"] = Field(
+    status: IssueStatus = Field(
         description=(
             "answered: you addressed it with evidence; resolved: the answer is accepted (only the "
             "critic, or whoever opened the issue); data_gap: it cannot be settled with the data "
-            "available (say which data would settle it); open: reopen an answered issue (critic only)."
+            "available (say which data would settle it); infeasible: a blocking idea issue that the "
+            "cited facts show no change, test or redesign can fix (cite those fact numbers); open: "
+            "reopen an answered, data_gap or infeasible issue (critic only)."
         )
     )
-    note: str = Field(description="The evidence or the reason, citing number ids where they matter.")
+    note: str = Field(description="The evidence or the reason.")
+    number_ids: list[str] = Field(description="Numbers the update relies on; for infeasible, the facts that rule the idea out.")
 
 
 # --- step payloads -----------------------------------------------------------------------------
@@ -120,16 +149,19 @@ class Brief(_Strict):
 
 class ConstraintCheck(_Strict):
     constraint: str = Field(description="The hard constraint checked.")
-    status: Literal["pass", "fail", "unknown"]
+    status: Literal["pass", "fail", "unknown"] = Field(
+        description=(
+            "fail only if the constraint certainly cannot be met, shown by a `fact` or `inference` number "
+            "in `number_ids`; missing data is `unknown`, never a fail."
+        )
+    )
     evidence: str = Field(description="Why, citing the document.")
     number_ids: list[str]
 
 
 class ScreenCheck(_Strict):
-    result: Literal["pass", "fail"] = Field(
-        description="fail only if a hard constraint in your area certainly cannot be met; unknown data is not a fail."
-    )
-    checks: list[ConstraintCheck]
+    # No overall result: code derives it (any check with status fail fails the screen).
+    checks: list[ConstraintCheck] = Field(description="One entry per hard constraint in your area. At least one.")
 
 
 class FailReview(_Strict):
@@ -213,42 +245,130 @@ class FinalAnswer(_Strict):
     leaning: VerdictLabel = Field(description="Where you stand now, from your area only.")
 
 
+_PLAIN = (
+    " Plain English, no hedging (may, might, likely), no verdict words (valid, not valid, "
+    "conditional), no issue, number or agent ids in the text: cite them in the id lists. A figure "
+    "in the text must be the value of a number you cite."
+)
+
+
+class Reason(_Strict):
+    finding: str = Field(description="What the record shows, in at most 40 words." + _PLAIN)
+    issue_ids: list[str] = Field(description="The issues this finding is about.")
+    number_ids: list[str] = Field(description="Ledger ids of the numbers it relies on.")
+
+
+class Change(_Strict):
+    type: ChangeType = Field(
+        description=(
+            "lab_test: a laboratory test; pilot_trial: a processing or production trial; "
+            "supplier_quote: a price or specification from a supplier; market_data: prices, volumes "
+            "or demand to collect; regulatory_step: a certificate, registration or legal check; "
+            "label_change: a change to the label or claims; redesign: a change to the product or "
+            "process; internal_decision: a figure or choice the company itself must fix (target "
+            "volume, price, budget)."
+        )
+    )
+    action: str = Field(description="What to do, as one instruction of at most 40 words." + _PLAIN)
+    issue_ids: list[str] = Field(description="The issues this change settles (at least one).")
+    number_ids: list[str] = Field(description="Ledger ids of the numbers it would establish or relies on.")
+
+
 class StancePosition(_Strict):
     agent: str = Field(description="Id of a debate expert.")
-    stance: VerdictLabel
-    text: str = Field(description="Its final position in a sentence or two.")
+    stance: VerdictLabel = Field(description="The label this expert's final answer leans to.")
+    statement: str = Field(description="Its final position, in at most 40 words." + _PLAIN)
     issue_ids: list[str]
     number_ids: list[str]
 
 
 class Decision(_Strict):
-    label: VerdictLabel
-    reasons: list[CitedClaim] = Field(description="Why the verdict is what it is, each backed by issues or numbers.")
-    conditions: list[CitedClaim] = Field(
-        description="For conditional: concrete conditions the team could meet that would make the idea valid. Else empty."
+    reasons: list[Reason] = Field(description="Why the verdict is what it is; together they cover every issue listed for reasons.")
+    changes: list[Change] = Field(
+        description="Only when the label is valid_with_changes (else empty): together they cover every standing blocking issue."
     )
-    open_questions: list[str] = Field(description="What is still unknown and how to find out.")
     positions: list[StancePosition] = Field(description="One for every debate expert listed in the task.")
 
 
 class Explanation(_Strict):
-    reasons: list[Claim] = Field(description="Why the verdict is what it is, each backed by numbers.")
-    conditions: list[Claim] = Field(description="Empty for not_valid.")
-    open_questions: list[str] = Field(description="What is still unknown and how to find out.")
+    reasons: list[Reason] = Field(description="Why the idea fails, each citing the numbers it relies on.")
 
 
-class Section(_Strict):
-    title: str
-    objective: str
-    steps: list[Claim] = Field(description="Concrete actions, in order, with the numbers they rely on.")
-    open_points: list[str] = Field(description="What is missing or must be checked before acting.")
+# --- plan fields (one model per field; a planner's section holds the fields it owns) -----------
+
+
+class ProcessStep(_Strict):
+    step: str = Field(description="Name of the step, at most 8 words.")
+    what_happens: str = Field(description="What happens in it, at most 30 words." + _PLAIN)
+    machine_type: str = Field(description="The type of machine, e.g. 'Raymond mill', or 'none'.")
+    number_ids: list[str] = Field(description="Numbers this step relies on (temperatures, sizes, rates).")
+
+
+class EquipmentItem(_Strict):
+    name: str = Field(description="The machine, as the data names it, or a generic type.")
+    data_id: str | None = Field(description="Its id in the data (e.g. EQ-0015, PL-0001), or null if it is not in the data.")
+    number_id: str = Field(description="The number for its capacity (kind missing when unknown).")
+
+
+class CapacityTarget(_Strict):
+    number_id: str = Field(description="The target output per day or per year: fact, inference or a labelled assumption, never missing.")
+    why: str = Field(description="Why this target, in at most 30 words." + _PLAIN)
+
+
+class QualityCheck(_Strict):
+    check: str = Field(description="What is tested, in at most 25 words." + _PLAIN)
+    stage: Literal["raw_material", "in_process", "finished_product"]
+    number_ids: list[str] = Field(description="Limits or results it relies on.")
+
+
+class PackagingFormat(_Strict):
+    form: str = Field(description="The pack form, e.g. 'zip doy-pack', 'PP bag'.")
+    number_id: str = Field(description="The number for the pack size.")
+
+
+class Claims(_Strict):
+    allowed_claims: list[str] = Field(description="Claims the label may make, each backed by the data or a test the plan includes.")
+    claims_to_avoid: list[str] = Field(description="Claims the label must not make, each with why in a few words.")
+
+
+class NumberRef(_Strict):
+    number_id: str = Field(description="The number for this field (kind missing when it cannot be known yet).")
+
+
+class NumberRefs(_Strict):
+    number_ids: list[str] = Field(description="The numbers for this field, one per item.")
+
+
+PLAN_FIELD_MODELS: dict[str, tuple[Any, str]] = {
+    "process_steps": (list[ProcessStep], "The process steps, in order."),
+    "equipment": (list[EquipmentItem], "The machines the process needs, with their capacity."),
+    "capacity_target": (CapacityTarget, "How much to make per day or per year, and why."),
+    "quality_checks": (list[QualityCheck], "Tests on the raw material, in process and on the finished product."),
+    "packaging_format": (PackagingFormat, "The pack form and pack size."),
+    "claims": (Claims, "What the label may claim and must avoid."),
+    "price_per_unit": (NumberRef, "The selling price per unit (per pack or per kg; say which in the unit)."),
+    "competitor_prices": (NumberRefs, "Competitor prices from the data, each a fact with its row."),
+    "cost_per_unit": (NumberRef, "The full cost per unit, in the same unit as the price."),
+    "capex": (NumberRef, "The investment the line needs."),
+    "payback_months": (NumberRef, "Months until the investment is paid back."),
+}
+assert tuple(PLAN_FIELD_MODELS) == PLAN_FIELDS
 
 
 class PlanOutline(_Strict):
-    summary: str = Field(description="The plan in a few sentences.")
-    section_order: list[str] = Field(description="Agent ids whose sections make up the plan, in order.")
-    milestones: list[Claim]
-    open_points: list[str]
+    summary: str = Field(description="The plan in at most 80 words." + _PLAIN)
+    number_ids: list[str] = Field(description="Ledger ids of the numbers the summary states.")
+
+
+_sections: dict[tuple[str, ...], type[BaseModel]] = {}
+
+
+def section_model(fields: tuple[str, ...]) -> type[BaseModel]:
+    """A planner's section: exactly the plan fields it owns."""
+    if fields not in _sections:
+        spec = {f: (PLAN_FIELD_MODELS[f][0], Field(description=PLAN_FIELD_MODELS[f][1])) for f in fields}
+        _sections[fields] = create_model("Section_" + "_".join(fields), __config__=ConfigDict(extra="forbid"), **spec)
+    return _sections[fields]
 
 
 # --- steps -------------------------------------------------------------------------------------
@@ -257,9 +377,15 @@ ANSWER_STEP = "answer"
 MODERATE_STEP = "moderate"
 OPEN_STEP = "open"
 
-# Envelope kinds: "full" (experts and the critic), "chair" (summary only), "chair_numbers"
-# (summary and numbers: intake, where the chair records the figures the input gives).
-Envelope = Literal["full", "chair", "chair_numbers"]
+# Envelope kinds: "full" (experts and the critic), "no_issues" (summary, claims and numbers: the
+# final answers, which come after the critic's final review), "chair" (summary only),
+# "chair_numbers" (summary and numbers: intake, where the chair records the figures the input gives).
+Envelope = Literal["full", "no_issues", "chair", "chair_numbers"]
+# Said in every plan step: the verdict is set, so the issues behind it stay as they were.
+_PLAN_SCOPE = (
+    " Issues from before the plan are settled: cite them as evidence, but do not change their "
+    "status; only issues opened in the plan can change."
+)
 
 
 @dataclass(frozen=True)
@@ -278,8 +404,8 @@ _STEPS: list[StepSpec] = [
         PhaseId.INTAKE, "normalize", "chair",
         "Turn the idea into a structured English brief. Translate faithfully; do not judge the idea "
         "and add no facts of your own. Every figure the input gives goes into `numbers` with kind "
-        "`fact` and source `input`. List contradictions inside the input and the gaps that matter "
-        "for judging it.",
+        "`fact` and source `input` (code replaces it with the input's file). List contradictions "
+        "inside the input and the gaps that matter for judging it.",
         "brief", Brief, envelope="chair_numbers",
     ),
     StepSpec(
@@ -301,8 +427,10 @@ _STEPS: list[StepSpec] = [
     StepSpec(
         PhaseId.SCREEN, "checks", "expert",
         "Check the brief against the hard constraints in your area only (for example raw-material "
-        "properties or mandatory regulation). Report `fail` only when a constraint certainly cannot "
-        "be met with the data given, and cite the evidence; data that is missing is `unknown`, not a fail.",
+        "properties or mandatory regulation), one entry per constraint. Mark a check `fail` only when "
+        "the constraint certainly cannot be met with the data given, and cite the `fact` or `inference` "
+        "number that shows it; data that is missing is `unknown`, not a fail. Code fails the screen "
+        "if any check fails.",
         "screen_check", ScreenCheck,
     ),
     StepSpec(
@@ -317,27 +445,33 @@ _STEPS: list[StepSpec] = [
     StepSpec(
         PhaseId.DEBATE, "openings", "expert",
         "Give your opening assessment of the idea from your area only. Open an issue for every "
-        "problem that could make the idea not valid (blocking) or weaker (minor).",
+        "problem in the idea that would stop it going ahead unchanged (blocking) or weaken it (minor).",
         "position", Position,
     ),
     StepSpec(
         PhaseId.DEBATE, "rounds", "expert",
         "Respond to what the chair passed on to you: address the issues that concern your area "
-        "with evidence (mark them `answered`, or `data_gap` if the data cannot settle them), raise "
-        "new ones if needed, and update your position.",
+        "with evidence (mark them `answered`, `data_gap` if only missing data could settle them, or "
+        "`infeasible` if cited facts show no change can fix them), raise new ones if needed, and "
+        "update your position.",
         "position", Position,
     ),
     StepSpec(
         PhaseId.DEBATE, "review", "critic",
         "Review the turns shown below. Open an issue for each weak assumption, unsourced or mislabelled "
-        "number, contradiction between agents or unsupported conclusion, naming the agent. Mark "
-        "issues `resolved` when the answer holds, reopen (`open`) answered ones that do not.",
+        "number, contradiction between agents or unsupported conclusion, naming the agent; a problem "
+        "with the record itself (a miscited or duplicated number, a wrong kind) is `about: record`. "
+        "Mark issues `resolved` when the answer holds, reopen (`open`) answered ones that do not, and "
+        "reopen an `infeasible` one unless its cited facts really rule the idea out.",
     ),
     StepSpec(
         PhaseId.VERDICT, "critic_final", "critic",
-        "The debate is over. Update the issue statuses one last time (resolve what was answered "
-        "with evidence, reopen what was not, mark data gaps), then give your final opinion: the "
-        "label you recommend and why, citing issues and numbers.",
+        "The debate is over. Update the issue statuses one last time: settle every `answered` "
+        "issue (`resolved` if the answer holds, else `open`), mark data gaps, and keep an "
+        "`infeasible` issue only if its cited facts show that no change, test or redesign can fix "
+        "it (else reopen it). Code sets the verdict from these statuses: an `infeasible` blocking "
+        "issue makes it not_valid, any other blocking issue still standing makes it "
+        "valid_with_changes. Then give your final opinion: the label you recommend and why.",
         "final_opinion", FinalOpinion,
     ),
     StepSpec(
@@ -349,49 +483,58 @@ _STEPS: list[StepSpec] = [
     ),
     StepSpec(
         PhaseId.VERDICT, "final_answer", "expert",
-        "Answer the chair's final question from your area, and say where you stand now.",
-        "final_answer", FinalAnswer,
+        "Answer the chair's final question from your area, and say where you stand now. The issue "
+        "review is over, so this turn opens and updates no issues.",
+        "final_answer", FinalAnswer, envelope="no_issues",
     ),
     StepSpec(
         PhaseId.VERDICT, "decide", "chair",
-        "Decide the verdict from the record. `valid`: no blocking issue stands. `conditional`: the "
-        "idea works only if concrete conditions are met that the team could realistically meet "
-        "(state each one, citing issues and numbers); missing data alone is a data gap and an open "
-        "question, not a condition. `not_valid`: a blocking issue stands that cannot be fixed. "
-        "State every debate expert's final position with the issues and numbers it relies on. "
-        "Use only ledger numbers and existing issue ids; add no facts of your own.",
+        "Write the verdict from the record. Code has set the label from the issue list (given below); "
+        "you cannot change it, and no text may name it. `reasons`: short findings, together citing "
+        "every issue listed for reasons. `changes` (only for valid_with_changes, else empty): what the "
+        "company must do, one typed action each, together citing every standing blocking issue; a "
+        "missing test, quote or figure that decides an issue is a change of that type. `positions`: "
+        "every debate expert's final position and the label it leans to. Use only ledger numbers and "
+        "issue ids; add no facts of your own.",
         "decision", Decision, envelope="chair",
     ),
     StepSpec(
         PhaseId.VERDICT, "explain", "chair",
         "The screen found a hard constraint that cannot be met and the critic confirmed it, so code "
-        "has fixed the verdict at `not_valid` (given below); you cannot change it. Explain it from "
-        "the record: reasons and open questions. Use only ledger numbers, by their ids.",
+        "has set the verdict (given below); you cannot change it, and no text may name it. Write the "
+        "reasons from the record: short findings, each citing the numbers it relies on. Use only "
+        "ledger numbers, by their ids.",
         "explanation", Explanation, envelope="chair",
     ),
     StepSpec(
         PhaseId.PLAN, "drafts", "expert",
-        "Draft your section of the build plan for the idea, from your area only.",
-        "section", Section,
+        "Fill the plan fields you own (the fields of `section`), from your area only. Every figure "
+        "is a labelled number. A design choice the data does not fix (capacity target, pack size, "
+        "shifts) may be an `assumption` with why; a price, cost or test result is never an "
+        "assumption: where the data lacks it, it is `missing`, with what would give it." + _PLAN_SCOPE,
+        "section", None,
     ),
     StepSpec(
         PhaseId.PLAN, "critic_review", "critic",
         "Review every plan section shown below. Open an issue for each gap, unsourced number or "
-        "contradiction between sections, naming the agent.",
+        "contradiction between sections, naming the agent." + _PLAN_SCOPE,
     ),
     StepSpec(
         PhaseId.PLAN, "revise", "expert",
-        "Revise your section to address the open issues about it; mark the ones you fixed `answered`.",
-        "section", Section,
+        "Revise your plan fields to address the open issues about them; mark the ones you fixed `answered`."
+        + _PLAN_SCOPE,
+        "section", None,
     ),
     StepSpec(
         PhaseId.PLAN, "critic_rereview", "critic",
-        "Re-review the revised sections shown below. Resolve the issues they fixed; reopen the ones they did not.",
+        "Re-review the revised sections shown below. Resolve the issues they fixed; reopen the ones they did not."
+        + _PLAN_SCOPE,
     ),
     StepSpec(
         PhaseId.PLAN, "assemble", "chair",
-        "Assemble the plan from the experts' sections: order them, write the summary and the "
-        "milestones. Add no facts of your own; use ledger number ids.",
+        "Write the plan summary from the planners' fields: what is made, on which line, at what "
+        "target, and what must happen first. Code assembles plan.json from the fields. Add no facts "
+        "of your own; cite the numbers the summary states.",
         "plan", PlanOutline, envelope="chair",
     ),
     StepSpec(
@@ -424,27 +567,34 @@ _ASK = (
     str | None,
     Field(description="One question for the chair, only if you cannot do your task well without the answer; else null."),
 )
-_models: dict[tuple[str, str, str, bool], type[BaseModel]] = {}
+_models: dict[tuple[str, str, str, bool, tuple[str, ...]], type[BaseModel]] = {}
 
 
-def message_model(spec: StepSpec, *, ask: bool = False) -> type[BaseModel]:
-    """The reply model for a step. `ask` adds `ask_chair` (experts and the critic only)."""
+def message_model(spec: StepSpec, *, ask: bool = False, plan_fields: tuple[str, ...] = ()) -> type[BaseModel]:
+    """The reply model for a step. `ask` adds `ask_chair` (experts and the critic only).
+    `plan_fields`: for a plan section (drafts, revise), the plan fields the agent owns."""
     ask = ask and spec.envelope == "full"
-    key = (str(spec.phase), spec.step, spec.role, ask)
+    if spec.payload_key == "section" and not plan_fields:
+        raise KeyError(f"step {spec.step} needs the plan fields the agent owns")
+    key = (str(spec.phase), spec.step, spec.role, ask, plan_fields)
     if key not in _models:
         fields: dict[str, Any] = {"summary": _SUMMARY}
-        if spec.envelope in ("full", "chair_numbers"):
+        if spec.envelope in ("full", "no_issues", "chair_numbers"):
             fields["numbers"] = _NUMBERS
+        if spec.envelope in ("full", "no_issues"):
+            fields["claims"] = (list[Claim], Field(description="Your statements, each with the numbers it relies on."))
         if spec.envelope == "full":
             issue_model = CriticIssueIn if spec.role == "critic" else IssueIn
-            fields["claims"] = (list[Claim], Field(description="Your statements, each with the numbers it relies on."))
             fields["issues_opened"] = (list[issue_model], Field(description="New problems you raise. Empty if none."))
             fields["issue_updates"] = (list[IssueUpdate], Field(description="Status changes to existing issues. Empty if none."))
             if ask:
                 fields["ask_chair"] = _ASK
         if spec.payload_key:
-            fields[spec.payload_key] = (spec.payload, ...)
+            payload = section_model(plan_fields) if spec.payload_key == "section" else spec.payload
+            fields[spec.payload_key] = (payload, ...)
         name = "Turn_" + "_".join(str(k) for k in key[:3] if k != "None") + ("_ask" if ask else "")
+        if plan_fields:
+            name += "_" + "_".join(plan_fields)
         _models[key] = create_model(name, __config__=ConfigDict(extra="forbid"), **fields)
     return _models[key]
 

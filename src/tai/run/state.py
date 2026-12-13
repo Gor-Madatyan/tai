@@ -6,7 +6,8 @@ told between two of its turns waits in its inbox and is delivered with its next 
 chair's notes, answers to its questions, and for the chair and the critic every other agent's
 turn. `check_message` finds what a reply gets wrong against the state and the rules of its turn
 (`TurnRules`); `apply_turn` folds a checked reply in: it gives local number ids ledger ids,
-opens and updates issues, and fills inboxes.
+opens and updates issues, and fills inboxes. `computed_label` derives the verdict from the issue
+list (see VERDICT RULE below).
 
 The state lives in memory during a run. It is saved as `<run_dir>/state.json` once, when the run
 ends or fails, for the audit trail. There is no resume.
@@ -22,10 +23,31 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from tai.orchestrator.phases import CHAIR_ID, CRITIC_ID, PhaseId, PhaseSettings, VerdictLabel
-from tai.run.schema import CHAIR_SELF, IssueStatus, NumberKind, Severity, agent_role
+from tai.orchestrator.phases import (
+    CHAIR_ID,
+    CRITIC_ID,
+    PhaseId,
+    PhaseSettings,
+    VerdictLabel,
+)
+from tai.run.lint import lint
+from tai.run.schema import (
+    CHAIR_SELF,
+    IssueAbout,
+    IssueStatus,
+    NumberKind,
+    Severity,
+    agent_role,
+)
 
 STATE_FILE = "state.json"
+# Issue statuses that leave an issue standing: not settled by the critic, not ruled infeasible.
+STANDING = ("open", "answered", "data_gap")
+TYPED_IDEA_SOURCE = "idea text"  # the source of a fact read from an idea typed by a person
+_FILE_IN_SOURCE = re.compile(r"[\w./-]+\.(?:md|csv|txt|json|ya?ml)\b")
+# Word limits of the texts that reach the outputs (see tai.run.lint).
+MAX_WORDS = {"finding": 40, "action": 40, "statement": 40, "summary": 80, "what_happens": 30, "why": 30,
+             "check": 25, "short": 12, "claim": 20}
 
 
 def now() -> str:
@@ -39,6 +61,7 @@ class LedgerNumber(BaseModel):
     unit: str
     kind: NumberKind
     source: str
+    explanation: str = ""  # inference: how; assumption: why; missing: what would resolve it
     by_agent: str
     turn: int
 
@@ -46,7 +69,7 @@ class LedgerNumber(BaseModel):
 class IssueEvent(BaseModel):
     turn: int
     agent: str
-    action: Literal["opened", "open", "answered", "resolved", "data_gap", "assigned", "note"]  # note: an update that kept the status
+    action: Literal["opened", "open", "answered", "resolved", "data_gap", "infeasible", "assigned", "note"]  # note: an update that kept the status
     note: str
 
 
@@ -58,6 +81,7 @@ class Issue(BaseModel):
     severity: Severity
     opened_by: str
     against_agent: str | None
+    about: IssueAbout = "idea"  # record: about how the team recorded something; never in the verdict
     status: IssueStatus = "open"
     history: list[IssueEvent] = Field(default_factory=list)
 
@@ -106,6 +130,7 @@ class TurnRecord(BaseModel):
     errors: list[str] = Field(default_factory=list)  # one line per rejected attempt
     rejected: list[str] = Field(default_factory=list)  # the raw rejected replies (truncated), for audit
     adjusted: list[str] = Field(default_factory=list)  # slips code fixed in the accepted reply (normalize_message)
+    warnings: list[str] = Field(default_factory=list)  # wording problems accepted on the last attempt (tai.run.lint)
     usage: Usage = Field(default_factory=Usage)
     started: str
     finished: str
@@ -151,7 +176,13 @@ class TurnRules:
     question: "Question | None" = None  # the question an answer turn answers
     fail_agents: frozenset[str] = frozenset()  # screen critic: review exactly these
     positions_for: frozenset[str] = frozenset()  # decide: one position per agent here
-    section_agents: frozenset[str] = frozenset()  # assemble: section_order may name only these
+    allow_infeasible: bool = True  # False after the critic's final review: nobody may set `infeasible`
+    # Set by the turn runner: the turn's phase (in the plan, issues from before the plan are
+    # settled) and its number (to check that local number ids do not collide once renamed).
+    phase: PhaseId | None = None
+    turn: int | None = None
+    # The pack's files (path -> text), to check fact sources and data ids. Empty: not checked.
+    files: dict[str, str] = field(default_factory=dict)
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -160,6 +191,10 @@ class RunState(BaseModel):
     pack_id: str
     idea: str  # the raw input, as given
     idea_source: str  # e.g. "data/01_product_profiles/P01_face_clay_mask.md", "sample:C" or "text"
+    input_id: str = ""  # the brief's input id (P01, IDEA-B, ...): see tai.run.outputs.derive_input_id
+    # Where the input is in the pack, for facts read from it: a profile's path, or a sample's file
+    # and name. Empty for an idea typed by a person (its facts cite TYPED_IDEA_SOURCE).
+    input_ref: str = ""
     created: str = Field(default_factory=now)
     phase: PhaseId = PhaseId.INTAKE
     brief: dict[str, Any] | None = None
@@ -187,7 +222,8 @@ class RunState(BaseModel):
     verdict_method: Literal["screen_fail", "chair"] | None = None
     critic_opinion: dict[str, Any] | None = None  # the critic's final opinion (ledger ids)
     final_question: str | None = None
-    outputs: list[str] = Field(default_factory=list)  # files written next to state.json
+    debate_passes: int = 0  # passes over the debaters that started (the "rounds" of verdict.json)
+    outputs: list[str] = Field(default_factory=list)  # files written in the run directory
 
     # --- lookups --------------------------------------------------------------------------------
 
@@ -201,6 +237,22 @@ class RunState(BaseModel):
             i for i in self.issues
             if i.status in statuses and (severity is None or i.severity == severity) and (phase is None or i.phase == phase)
         ]
+
+    # VERDICT RULE: the label follows from the issue list, so the same record always gives the same
+    # verdict. Only issues about the idea count (record issues never do).
+    #   a fail the critic confirmed at the screen, or a blocking issue marked infeasible -> not_valid
+    #   a blocking issue still standing (open, answered, data_gap)                       -> valid_with_changes
+    #   no blocking issue standing                                                       -> valid
+
+    def idea_issues(self, severity: Severity, statuses: tuple[str, ...]) -> list[Issue]:
+        return [i for i in self.issues if i.about == "idea" and i.severity == severity and i.status in statuses]
+
+    def computed_label(self) -> VerdictLabel:
+        if self.screen_fails or self.idea_issues("blocking", ("infeasible",)):
+            return "not_valid"
+        if self.idea_issues("blocking", STANDING):
+            return "valid_with_changes"
+        return "valid"
 
     def question(self, question_id: str) -> Question | None:
         return next((q for q in self.questions if q.id == question_id), None)
@@ -264,12 +316,27 @@ class RunState(BaseModel):
         - an expert's `resolved` on an issue it did not open becomes `answered` (the critic decides);
         - the critic's `against_agent` that is not an expert or the critic becomes null (the chair
           assigns the issue);
-        - the chair's `call_critic` when the critic cannot be called becomes `continue`.
+        - the chair's `call_critic` when the critic cannot be called becomes `continue`;
+        - a blocking issue `about: record` becomes minor (record issues never block);
+        - a fact's source `input` becomes the input's file (or `idea text` for a typed idea), and a
+          pack file named without its `data/` prefix gets it.
+        - in the plan, a status change to an issue opened before the plan becomes a note: the verdict
+          rests on those statuses, so they are settled (the plan's step texts say so).
         An update that keeps an issue's status is not a slip: it is applied as a note. A local
         number id written with this turn's own prefix (`t011.n1` in turn 11) is kept as it is by
         `apply_turn`."""
         changes: list[str] = []
         role = agent_role(agent)
+        for n in msg.get("numbers", []):
+            if n["kind"] == "fact":
+                source = self._fact_source(n["source"], rules.files)
+                if source != n["source"]:
+                    changes.append(f"number {n['id']}: source {n['source']!r} -> {source!r}")
+                    n["source"] = source
+        for i in msg.get("issues_opened", []):
+            if i.get("about") == "record" and i["severity"] == "blocking":
+                i["severity"] = "minor"
+                changes.append(f"issue {i['title']!r}: a record issue is minor, not blocking")
         if role == "expert":
             for u in msg.get("issue_updates", []):
                 issue = self.issue(u["issue_id"])
@@ -282,17 +349,52 @@ class RunState(BaseModel):
                 if target is not None and (target not in roster_ids or target == CHAIR_ID):
                     i["against_agent"] = None
                     changes.append(f"issue {i['title']!r}: against_agent {target!r} -> null (the chair assigns it)")
+        if rules.phase == PhaseId.PLAN:
+            for u in msg.get("issue_updates", []):
+                issue = self.issue(u["issue_id"])
+                if issue and issue.phase != PhaseId.PLAN and u["status"] != issue.status:
+                    changes.append(f"issue_updates {issue.id}: `{u['status']}` -> a note (issues from before the plan are settled)")
+                    u["status"] = issue.status
         mod = msg.get("moderation")
         if mod is not None and mod["next"]["action"] == "call_critic" and not rules.can_call_critic:
             mod["next"] = {"action": "continue", "agent": None}
             changes.append("moderation.next: `call_critic` -> `continue` (the critic cannot be called now)")
         return changes
 
+    def input_source(self) -> str:
+        return self.input_ref or TYPED_IDEA_SOURCE
+
+    def _fact_source(self, source: str, files: dict[str, str]) -> str:
+        """`input` -> the input's place; a pack file named without `data/` -> its full path."""
+        source = re.sub(r"(?i)^\s*(the\s+)?input\b(\s+text)?", self.input_source(), source)
+        if files:
+            for token in sorted(set(_FILE_IN_SOURCE.findall(source))):
+                if token not in files and f"data/{token}" in files:
+                    source = re.sub(rf"(?<![\w/]){re.escape(token)}", f"data/{token}", source)
+        return source
+
+    def _fact_errors(self, n: dict[str, Any], files: dict[str, str]) -> list[str]:
+        if not files:
+            return []
+        source = n["source"]
+        named = _FILE_IN_SOURCE.findall(source)
+        unknown = sorted({t for t in named if t not in files})
+        if unknown:
+            return [f"number {n['id']} (fact) cites {unknown}, which are not files in the pack; cite the file it is read from"]
+        if not named and not source.startswith(TYPED_IDEA_SOURCE):
+            return [(
+                f"number {n['id']} (fact) names no pack file; a fact needs the file and the row, id or section "
+                "it is read from. A figure that no file states is an inference, an assumption or missing"
+            )]
+        return []
+
     def check_message(self, msg: dict[str, Any], agent: str, roster_ids: set[str], rules: TurnRules) -> list[str]:
-        """Problems with a schema-valid reply, as lines to send back to the agent. Empty = ok."""
+        """Problems with a schema-valid reply, as lines to send back to the agent. Empty = ok.
+        Wording problems in texts that reach the outputs start with tai.run.lint.WORDING."""
         errors: list[str] = []
         role = agent_role(agent)
         local = [n["id"] for n in msg.get("numbers", [])]
+        own = {n["id"]: n for n in msg.get("numbers", [])}
         dupes = sorted({x for x in local if local.count(x) > 1})
         if dupes:
             errors.append(f"number ids {dupes} are used more than once in `numbers`")
@@ -303,8 +405,18 @@ class RunState(BaseModel):
                 errors.append(f"number {n['id']} is kind `missing` but has a value; use null or another kind")
             if not n["source"].strip():
                 errors.append(f"number {n['id']} has an empty source")
+            if n["kind"] == "fact":
+                errors += self._fact_errors(n, rules.files)
+            elif not n["explanation"].strip():
+                what = {"inference": "how it is worked out", "assumption": "why this value was chosen",
+                        "missing": "which test, quote or data would give it"}[n["kind"]]
+                errors.append(f"number {n['id']} is kind `{n['kind']}`; its `explanation` must say {what}")
         for x in sorted(set(local) & set(self.numbers)):
             errors.append(f"number id {x!r} in `numbers` is already a ledger id; give new numbers short local ids such as n1")
+        if rules.turn is not None:
+            renamed = [_ledger_id(x, rules.turn) for x in dict.fromkeys(local)]
+            if clash := sorted({x for x in renamed if renamed.count(x) > 1}):
+                errors.append(f"number ids in `numbers` collide as {clash}; give each number one short local id (n1, n2, ...)")
         known = set(local) | set(self.numbers)
         for ref in sorted(set(collect_ids(msg, "number_ids")) - known):
             errors.append(f"number id {ref!r} is referenced but is neither in your `numbers` nor in the ledger")
@@ -316,7 +428,7 @@ class RunState(BaseModel):
             if target is not None and (target not in roster_ids or target == CHAIR_ID):
                 errors.append(f"issue {i['title']!r}: against_agent {target!r} is not an expert or the critic")
         for u in msg.get("issue_updates", []):
-            errors += self._update_errors(u, agent, role)
+            errors += self._update_errors(u, agent, role, rules, own)
 
         if (opening := msg.get("phase_opening")) is not None:
             want = rules.members - {CHAIR_ID}
@@ -332,8 +444,13 @@ class RunState(BaseModel):
                 if a["against_agent"] not in rules.members - {CHAIR_ID}:
                     errors.append(f"moderation.assignments: {a['against_agent']!r} is not a member of this phase")
             for u in mod["issue_updates"]:
-                if self.issue(u["issue_id"]) is None:
+                issue = self.issue(u["issue_id"])
+                if issue is None:
                     errors.append(f"moderation.issue_updates: {u['issue_id']!r} is not an issue id")
+                elif issue.status not in ("open", "answered", "data_gap"):
+                    errors.append(f"moderation.issue_updates: {issue.id} is {issue.status}; only an open or answered issue can become a data gap")
+                elif rules.phase == PhaseId.PLAN and issue.phase != PhaseId.PLAN:
+                    errors.append(f"moderation.issue_updates: {issue.id} is from before the plan and is settled")
             q = rules.route_question
             route = mod["route"]
             if q is not None:
@@ -359,8 +476,14 @@ class RunState(BaseModel):
                 errors.append("moderation.next: the critic cannot be called now; choose another action")
 
         if (check := msg.get("screen_check")) is not None:
-            if check["result"] == "fail" and not any(c["status"] == "fail" for c in check["checks"]):
-                errors.append("screen_check: result is fail but no check has status fail")
+            if not check["checks"]:
+                errors.append("screen_check.checks: give one entry per hard constraint in your area")
+            for k, c in enumerate(check["checks"]):
+                if c["status"] == "fail" and not {"fact", "inference"} & set(self._kinds(c["number_ids"], own)):
+                    errors.append(
+                        f"screen_check.checks[{k}]: a fail needs a `fact` or `inference` number in `number_ids` "
+                        "that shows the constraint cannot be met; missing data is `unknown`"
+                    )
         if (reviews := msg.get("fail_reviews")) is not None:
             got = [r["agent"] for r in reviews]
             if sorted(got) != sorted(rules.fail_agents):
@@ -369,34 +492,107 @@ class RunState(BaseModel):
             want = rules.question.id if rules.question else None
             if answer["question_id"] != want:
                 errors.append(f"answer.question_id must be {want!r}")
+        banned = roster_ids
         if (decision := msg.get("decision")) is not None:
-            errors += self._decision_errors(decision, rules)
+            errors += self._decision_errors(decision, rules, own, banned)
+        if (explanation := msg.get("explanation")) is not None:
+            if not explanation["reasons"]:
+                errors.append("explanation.reasons: give at least one reason")
+            for k, r in enumerate(explanation["reasons"]):
+                if not r["number_ids"]:
+                    errors.append(f"explanation.reasons[{k}] cites no number; cite the numbers it relies on")
+                errors += self._lint(r["finding"], f"explanation.reasons[{k}].finding", "finding", r["number_ids"], own, banned)
+        if (section := msg.get("section")) is not None:
+            errors += self._section_errors(section, rules, own, banned)
         if (plan := msg.get("plan")) is not None:
-            bad = [a for a in plan["section_order"] if a not in rules.section_agents]
-            if bad or not plan["section_order"]:
-                errors.append(f"plan.section_order must name only (and at least one of) {sorted(rules.section_agents)}")
+            errors += self._lint(plan["summary"], "plan.summary", "summary", plan["number_ids"], own, banned)
         return errors
 
-    def _update_errors(self, u: dict[str, Any], agent: str, role: str) -> list[str]:
+    def _update_errors(
+        self, u: dict[str, Any], agent: str, role: str, rules: TurnRules, own: dict[str, dict[str, Any]]
+    ) -> list[str]:
         issue = self.issue(u["issue_id"])
         if issue is None:
             return [f"issue_updates: {u['issue_id']!r} is not an issue id"]
         status = u["status"]
         if status == issue.status:
             return []  # no change of status: applied as a note
+        if status == "infeasible":
+            if not rules.allow_infeasible or rules.phase == PhaseId.PLAN:
+                return [f"issue_updates {issue.id}: the critic's final review is over; `infeasible` can no longer be set"]
+            if issue.severity != "blocking" or issue.about != "idea":
+                return [f"issue_updates {issue.id}: only a blocking issue about the idea can be `infeasible`"]
+            if "fact" not in self._kinds(u["number_ids"], own):
+                return [(
+                    f"issue_updates {issue.id}: `infeasible` needs at least one `fact` number in `number_ids` that "
+                    "rules the idea out; missing data is a `data_gap`, never infeasible"
+                )]
+            return []
         if role == "critic":
             if status == "answered":
                 return [f"issue_updates {issue.id}: the critic resolves, reopens or marks data gaps; it does not answer"]
-            if status == "open" and issue.status not in ("answered", "data_gap"):
-                return [f"issue_updates {issue.id}: only an answered or data_gap issue can be reopened (it is {issue.status})"]
+            if status == "open" and issue.status not in ("answered", "data_gap", "infeasible"):
+                return [f"issue_updates {issue.id}: only an answered, data_gap or infeasible issue can be reopened (it is {issue.status})"]
             return []
         if issue.status == "resolved":
             return [f"issue_updates {issue.id}: the issue is already resolved"]
+        if issue.status == "infeasible":
+            return [f"issue_updates {issue.id}: the issue is marked infeasible; only the critic can reopen it"]
         if status == "open":
             return [f"issue_updates {issue.id}: only the critic can reopen an issue"]
         if status == "resolved" and issue.opened_by != agent:
             return [f"issue_updates {issue.id}: you did not open this issue; mark it `answered` and the critic decides"]
         return []
+
+    # --- the texts that reach the outputs -------------------------------------------------------
+
+    def _kinds(self, ids: list[str], own: dict[str, dict[str, Any]]) -> list[str]:
+        return [own[i]["kind"] if i in own else self.numbers[i].kind for i in ids if i in own or i in self.numbers]
+
+    def _values(self, ids: list[str], own: dict[str, dict[str, Any]]) -> list[float | None]:
+        return [own[i]["value"] if i in own else self.numbers[i].value for i in ids if i in own or i in self.numbers]
+
+    def _lint(
+        self, text: str, where: str, size: str, cited: list[str], own: dict[str, dict[str, Any]], banned: set[str],
+        **kw: Any,
+    ) -> list[str]:
+        return lint(text, where, max_words=MAX_WORDS[size], cited=self._values(cited, own), banned_ids=banned, **kw)
+
+    def _section_errors(
+        self, section: dict[str, Any], rules: TurnRules, own: dict[str, dict[str, Any]], banned: set[str]
+    ) -> list[str]:
+        errors: list[str] = []
+        L = self._lint
+        for k, st in enumerate(section.get("process_steps", [])):
+            where = f"section.process_steps[{k}]"
+            errors += L(st["step"], f"{where}.step", "short", st["number_ids"], own, banned)
+            errors += L(st["what_happens"], f"{where}.what_happens", "what_happens", st["number_ids"], own, banned)
+            errors += L(st["machine_type"], f"{where}.machine_type", "short", [], own, banned, quantities=False)
+        for k, eq in enumerate(section.get("equipment", [])):
+            errors += L(eq["name"], f"section.equipment[{k}].name", "short", [], own, banned, quantities=False)
+            data_id = (eq["data_id"] or "").strip()
+            if data_id and rules.files and not any(data_id in text for p, text in rules.files.items() if p.startswith("data/")):
+                errors.append(f"section.equipment[{k}].data_id {data_id!r} is not in the data; use null for a machine the data does not list")
+        if (target := section.get("capacity_target")) is not None:
+            if self._kinds([target["number_id"]], own) == ["missing"]:
+                errors.append(
+                    "section.capacity_target: the target cannot be missing; where the data does not fix it, "
+                    "choose one as a labelled `assumption` and say why"
+                )
+            errors += L(target["why"], "section.capacity_target.why", "why", [target["number_id"]], own, banned)
+        for k, qc in enumerate(section.get("quality_checks", [])):
+            errors += L(qc["check"], f"section.quality_checks[{k}].check", "check", qc["number_ids"], own, banned)
+        if (fmt := section.get("packaging_format")) is not None:
+            errors += L(fmt["form"], "section.packaging_format.form", "short", [], own, banned, quantities=False)
+        if (claims := section.get("claims")) is not None:
+            for key in ("allowed_claims", "claims_to_avoid"):
+                for k, c in enumerate(claims[key]):
+                    errors += L(c, f"section.claims.{key}[{k}]", "claim", [], own, banned, hedges=False, quantities=False)
+        if (prices := section.get("competitor_prices")) is not None:
+            bad = [i for i in prices["number_ids"] if self._kinds([i], own) != ["fact"]]
+            if bad:
+                errors.append(f"section.competitor_prices: {bad} are not facts; a competitor price is a fact read from a row of the data")
+        return errors
 
     def _note_errors(self, notes: list[dict[str, Any]], roster_ids: set[str], rules: TurnRules, where: str) -> list[str]:
         errors = []
@@ -414,27 +610,51 @@ class RunState(BaseModel):
                     )
         return errors
 
-    def _decision_errors(self, d: dict[str, Any], rules: TurnRules) -> list[str]:
+    def _decision_errors(
+        self, d: dict[str, Any], rules: TurnRules, own: dict[str, dict[str, Any]], banned: set[str]
+    ) -> list[str]:
         errors = []
         got = [p["agent"] for p in d["positions"]]
         if sorted(got) != sorted(rules.positions_for):
             errors.append(f"decision.positions: give exactly one position for each of {sorted(rules.positions_for)}; you gave {got}")
-        if d["label"] == "valid":
-            blocking = [i.id for i in self.open_issues("blocking")]
-            if blocking:
-                errors.append(f"decision: `valid` while blocking issues {blocking} are open; choose another label")
-        if d["label"] == "conditional" and not d["conditions"]:
-            errors.append("decision: `conditional` needs at least one condition")
-        if d["label"] == "not_valid" and not any(r["issue_ids"] or r["number_ids"] for r in d["reasons"]):
-            errors.append("decision: `not_valid` needs at least one reason that cites an issue or a number")
+        label = self.computed_label()
+        record = sorted({x for item in d["reasons"] + d["changes"] for x in item["issue_ids"]
+                         if (i := self.issue(x)) is not None and i.about == "record"}, key=_issue_key)
+        if record:
+            errors.append(f"decision: {record} are record issues; they stay out of the verdict")
+        if not d["reasons"]:
+            errors.append("decision.reasons: give at least one reason")
+        for k, r in enumerate(d["reasons"]):
+            if not (r["issue_ids"] or r["number_ids"]):
+                errors.append(f"decision.reasons[{k}] cites no issue and no number")
+        cover = _ids(self.idea_issues("blocking", ("infeasible",)) if label == "not_valid" else self.idea_issues("blocking", STANDING))
+        in_reasons = {x for r in d["reasons"] for x in r["issue_ids"]}
+        if missing := sorted(cover - in_reasons, key=_issue_key):
+            errors.append(f"decision.reasons: together they must cite {missing}")
+        if label == "valid_with_changes":
+            standing = _ids(self.idea_issues("blocking", STANDING) + self.idea_issues("minor", STANDING))
+            for k, c in enumerate(d["changes"]):
+                if not c["issue_ids"]:
+                    errors.append(f"decision.changes[{k}] cites no issue; a change settles at least one standing issue")
+                if settled := sorted(set(c["issue_ids"]) - standing, key=_issue_key):
+                    errors.append(f"decision.changes[{k}] cites {settled}, which are not standing; cite only issues still open, answered or data gaps")
+            if missing := sorted(cover - {x for c in d["changes"] for x in c["issue_ids"]}, key=_issue_key):
+                errors.append(f"decision.changes: together they must cite every standing blocking issue; missing {missing}")
+        elif d["changes"]:
+            errors.append(f"decision.changes must be empty: the label is {label}")
+        for k, r in enumerate(d["reasons"]):
+            errors += self._lint(r["finding"], f"decision.reasons[{k}].finding", "finding", r["number_ids"], own, banned)
+        for k, c in enumerate(d["changes"]):
+            errors += self._lint(c["action"], f"decision.changes[{k}].action", "action", c["number_ids"], own, banned)
+        for k, p in enumerate(d["positions"]):
+            errors += self._lint(p["statement"], f"decision.positions[{k}].statement", "statement", p["number_ids"], own, banned)
         return errors
 
     def apply_turn(self, record: TurnRecord, msg: dict[str, Any]) -> dict[str, Any]:
         """Fold a checked reply into the state. Returns the reply with ledger and issue ids."""
         t, agent = record.n, record.agent
-        prefix = f"t{t:03d}."
         # A local id already written with this turn's prefix keeps it (no `t011.t011.n1`).
-        rename = {n["id"]: n["id"] if n["id"].startswith(prefix) else prefix + n["id"] for n in msg.get("numbers", [])}
+        rename = {n["id"]: _ledger_id(n["id"], t) for n in msg.get("numbers", [])}
         msg = _rename_number_refs(msg, rename)
         for n in msg.get("numbers", []):
             n["id"] = rename[n["id"]]
@@ -445,6 +665,7 @@ class RunState(BaseModel):
                 issue = Issue(
                     id=f"I{len(self.issues) + 1}", phase=record.phase, opened_by=agent,
                     against_agent=i.get("against_agent"), title=i["title"], detail=i["detail"], severity=i["severity"],
+                    about=i.get("about", "idea"),
                     history=[IssueEvent(turn=t, agent=agent, action="opened", note=i["detail"])],
                 )
                 self.issues.append(issue)
@@ -503,13 +724,30 @@ class RunState(BaseModel):
         return cls.model_validate(json.loads((run_dir / STATE_FILE).read_text(encoding="utf-8")))
 
 
+def _ledger_id(local_id: str, turn: int) -> str:
+    """The ledger id a local number id gets in turn `turn`: `n1` -> `t011.n1`; `t011.n1` stays."""
+    prefix = f"t{turn:03d}."
+    return local_id if local_id.startswith(prefix) else prefix + local_id
+
+
+def _issue_key(issue_id: str) -> int:
+    return int(issue_id[1:]) if issue_id[1:].isdigit() else 0
+
+
+def _ids(issues: list[Issue]) -> set[str]:
+    return {i.id for i in issues}
+
+
 def collect_ids(node: Any, key: str) -> list[str]:
-    """Every id in a `key` list (number_ids or issue_ids) anywhere in the message."""
+    """Every id in a `key` list (number_ids or issue_ids) anywhere in the message. For number_ids,
+    a single `number_id` (plan fields) counts too."""
     out: list[str] = []
     if isinstance(node, dict):
         for k, v in node.items():
             if k == key and isinstance(v, list):
                 out += [x for x in v if isinstance(x, str)]
+            elif key == "number_ids" and k == "number_id" and isinstance(v, str):
+                out.append(v)
             else:
                 out += collect_ids(v, key)
     elif isinstance(node, list):
@@ -521,7 +759,9 @@ def collect_ids(node: Any, key: str) -> list[str]:
 def _rename_number_refs(node: Any, rename: dict[str, str]) -> Any:
     if isinstance(node, dict):
         return {
-            k: [rename.get(x, x) for x in v] if k == "number_ids" and isinstance(v, list) else _rename_number_refs(v, rename)
+            k: [rename.get(x, x) for x in v] if k == "number_ids" and isinstance(v, list)
+            else rename.get(v, v) if k == "number_id" and isinstance(v, str)
+            else _rename_number_refs(v, rename)
             for k, v in node.items()
         }
     if isinstance(node, list):

@@ -2,7 +2,15 @@
 
 Status as of 13.12.2026. Deadline 16.12; we aim for 15.12.
 
-This handoff replaces the previous one (in git history: `0ff5c39:docs/handoff.md`). It is written for whoever works on the system next. **The new speaking model is built** on branch `speaking-model` and passes the offline tests. The **first smoke runs** (sample C, P02, P01, with the user's approval) worked end to end; they showed long wall times, stalled calls and avoidable retries, which were fixed the same day. A smoke rerun of P01, sample A and sample B after the fixes had no retries and no stalled calls, and P01 took 24% less time (see [First smoke runs](#first-smoke-runs-1312)). Next: the cache check on the dev profile, then the deliverable runs.
+This handoff replaces the previous one (in git history: `0ff5c39:docs/handoff.md`). It is written for whoever works on the system next. **The new speaking model is built** on branch `speaking-model` and passes the offline tests. The **first smoke runs** (sample C, P02, P01, with the user's approval) worked end to end; they showed long wall times, stalled calls and avoidable retries, which were fixed the same day. A smoke rerun of P01, sample A and sample B after the fixes had no retries and no stalled calls, and P01 took 24% less time (see [First smoke runs](#first-smoke-runs-1312)). The analysis of those runs showed that the outputs did not match the brief's format and that the chair's free wording contradicted its own label, so on the same day the **output format, the verdict rule and the wording checks** were rebuilt (see [Output format and the verdict rule](#output-format-and-the-verdict-rule-1312)); this change is not committed yet. A smoke run of the new format (P01, P02, samples A, B, C) gave consistent labels: P01 and P02 now agree (see [Smoke run of the new format](#smoke-run-of-the-new-format-1312)). It also showed 4–6 retries per debated run and plans with no money figures. The screen-fail reason effects were corrected. The user then judged that most of the remaining problems come from an under-engineered harness, not from missing post-processing, and asked for a proposal: see [Harness contract proposal](#harness-contract-proposal-1312).
+
+**Latest review, 13.12.2026.** [Making the harness deterministic and removing retries](harness-determinism.md) reviews A–G and the older optimization list. It verifies the 20 extra attempts and reproduces timing, status and output failures offline. The new target is zero automatic retries. **Its P0 fixes are done** (see [P0 fixes from the determinism review](#p0-fixes-from-the-determinism-review-1312)); its build steps are not. The user also approved labelled financial assumptions (proposal E), which are not built yet (to-do 2).
+
+**Start here (next session).**
+- The working tree on `speaking-model` holds all of 13.12's output-format work and the P0 fixes, **uncommitted** (on top of `2b4fe0c`); `uv run pytest` gives 37 passing tests. Ask the user before committing.
+- The latest runs are in `outputs/dev/newfmt-1312/<input_id>/` (gitignored; `trace/state.json` has every turn, rejected replies in `TurnRecord.rejected`, and per-run logs `log-<id>.txt` sit one level up).
+- The roster in `outputs/dev/20261213-151802-p01-face-clay-mask-md/roster.json` is **stale**: its chair prompt still says "decide valid, conditional or not_valid". Do not reuse it for deliverable runs (see the proposal, change B).
+- Do not run the harness without the user's approval: every run makes API calls.
 
 Read [CLAUDE.md](../CLAUDE.md) for the hard rules, then [speaking-model.md](speaking-model.md) for the design, and [run-lifecycle.md](run-lifecycle.md) and [turn-layer.md](turn-layer.md) for the code.
 
@@ -12,13 +20,15 @@ Read [CLAUDE.md](../CLAUDE.md) for the hard rules, then [speaking-model.md](spea
 |---|---|---|
 | Phases, bootstrap, turn layer, orchestrator, output writers, API, CLI | **rebuilt for the new model** (sequential, chair-led) | [orchestrator/](../src/tai/orchestrator/), [bootstrap/](../src/tai/bootstrap/), [run/](../src/tai/run/), [api/](../src/tai/api/) |
 | Routing model | built: Perplexity Decider through OpenRouter's Decisions API; the chair routes below 0.6 or on failure | [run/router.py](../src/tai/run/router.py), [inference/openrouter.py](../src/tai/inference/openrouter.py) |
-| Offline tests | 20 tests, new model, all pass | [tests/test_orchestrator.py](../tests/test_orchestrator.py) |
+| Offline tests | 37 tests, new model, all pass | [tests/test_orchestrator.py](../tests/test_orchestrator.py) |
 | Docs | updated to the new model; [current-state.md](current-state.md) is kept as the **old-model baseline** | [docs/](.) |
-| Runs with real models (new model) | smoke profile: sample C, P02, P01 (first runs), then P01, A, B after the fixes; dev profile not yet run | `outputs/dev/20261213-14*`, `-15*` (gitignored) |
+| Runs with real models (new model) | smoke profile: sample C, P02, P01 (first runs), then P01, A, B after the fixes, then P01, P02, A, B, C in the new format; dev profile not yet run | `outputs/dev/20261213-14*`, `-15*`, `outputs/dev/newfmt-1312/` (gitignored) |
 | Smoke acceptance of the old model (12 runs) | passed; measured in [current-state.md](current-state.md) | `outputs/dev/` (gitignored; old state format, `GET /runs/{id}` answers 409) |
-| Deliverable runs (`outputs/<run_id>/`) | not started; after the first runs of the new model | — |
+| Output format, verdict rule, wording checks | built 13.12 (brief's files and fields, code sets the label, lint); smoke-run on 5 ideas; not committed |
+| Harness contract and retry removal | Reviewed 13.12. P0 fixes done; build steps 1–6 pending. | [Implementation plan](harness-determinism.md) |
+| Deliverable runs (`outputs/<input_id>/`, `--deliver`) | not started; after a smoke rerun of the new format | — |
 
-How the new model decides who speaks: agents speak one at a time, in the order the creator set per phase. The chair opens every phase and moderates after every expert or critic turn: it tells each agent what concerns it, assigns issues, routes questions and picks what happens next. Experts know only the chair. Each agent has one message pool that only grows. At the end of the debate the chair decides the verdict; there are no votes. Details: [speaking-model.md](speaking-model.md).
+How the new model decides who speaks: agents speak one at a time, in the order the creator set per phase. The chair opens every phase and moderates after every expert or critic turn: it tells each agent what concerns it, assigns issues, routes questions and picks what happens next. Experts know only the chair. Each agent has one message pool that only grows. At the end of the debate code sets the label from the issue list, and the chair writes the reasons and the changes needed; there are no votes. Details: [speaking-model.md](speaking-model.md).
 
 Why it changed: in the old model experts spoke at once and could not see each other, so the same gap was raised several times (34–54 issues and 76–136 numbers per run). Every expert spoke in every round, all 3 debate rounds ran in all 10 debated runs, and nobody moderated. See [current-state.md](current-state.md).
 
@@ -54,6 +64,8 @@ These are agreed with the user. Do not change them without asking.
     3. The chair decides `valid`, `conditional` or `not_valid`, and states each agent's final position with the issue ids and ledger numbers it relies on, so the verdict can be traced.
 14. **The chair's verdict replaces "code decides the verdict".** That rule was our own design, not a brief requirement. It is stated in [phases.py](../src/tai/orchestrator/phases.py), [harness-optimization.md](harness-optimization.md) and other pages, which must be updated.
 
+> **Superseded on 13.12 (agreed with the user, items 1–3 of the output proposal).** The label is again set by code, now from the issue list: a confirmed screen fail or an `infeasible` blocking issue gives `not_valid`, a standing blocking issue gives `valid_with_changes`, otherwise `valid`. `conditional` is renamed `valid_with_changes`. The chair keeps the final question and writes the reasons, the changes needed and the positions, which code checks for coverage and wording. See [Output format and the verdict rule](#output-format-and-the-verdict-rule-1312).
+
 ### Documents and pools
 
 15. **Every agent gets all documents**, once, as the first message of its pool (after the system prompt). Nothing is re-injected per turn.
@@ -62,7 +74,7 @@ These are agreed with the user. Do not change them without asking.
 
 ### State and failure
 
-18. **The issue list stays** (a light one), because the verdict and plan need to know what is still open. Statuses: `open`, `answered`, `resolved`, `data_gap`.
+18. **The issue list stays** (a light one), because the verdict and plan need to know what is still open. Statuses: `open`, `answered`, `resolved`, `data_gap`, and since 13.12 `infeasible` (no change can fix it, backed by a `fact` number). Since 13.12 every issue is also `about` the `idea` or the `record` (a miscitation, a duplicate number); record issues are always minor and should stay out of the verdict. See the [remaining citation gap](harness-determinism.md#what-the-handoff-understates).
 19. **The number ledger stays unchanged**, with the "no bare numbers" rule and the output guard.
 20. **Everything lives in memory during a run. There is no resume.** `state.json` is written once, at the end of the run or when it fails, for the audit trail.
 21. **If a chair turn fails, the run fails** with a clear exception. This is an MVP, but outputs must still meet the quality bar. An expert or critic turn that fails is logged and skipped, as now.
@@ -129,8 +141,8 @@ The handoff's build steps 1–11 are done:
    - `state.json` is written once, at the end or on failure;
    - `GET /runs/{id}` reads running runs from `app.state.live_runs`, and answers 409 for state files in the old format;
    - `scripts/run_idea.py` reports cached tokens, issues by status and routing.
-9. **Outputs:** `verdict.json` has `method` (`chair` or `screen_fail`), `positions`, `critic_final_opinion`, `final_question` and `issues`. Uncited open issues are added to the conditions and uncited `data_gap` issues to the open questions.
-10. **Tests:** 15 offline tests:
+9. **Outputs (replaced on 13.12, see [below](#output-format-and-the-verdict-rule-1312)):** `verdict.json` had `method` (`chair` or `screen_fail`), `positions`, `critic_final_opinion`, `final_question` and `issues`. Uncited open issues are added to the conditions and uncited `data_gap` issues to the open questions.
+10. **Tests:** 15 offline tests (27 after the output-format work, 37 after the P0 fixes):
     - order and no overlapping turns;
     - moderation after every turn;
     - decision-model routing, chair routing, the router down or off;
@@ -149,7 +161,7 @@ The handoff's build steps 1–11 are done:
 
 **Routing model result (13.12):** the user confirmed that `perplexity/pplx-decider-v1.3:free` is on OpenRouter; `typesafe/jev-router` is also listed. It is called through OpenRouter's Decisions API (`POST /api/alpha/decisions`; a `choice` question returns `probabilities` and `confidence`). `TAI_ROUTER_MODEL` sets the model and `off` disables it; `TAI_ROUTER_THRESHOLD` defaults to 0.6.
 
-**Caching result (13.12):** OpenRouter's docs say a manual `provider.order` turns sticky routing off. So instead of pinning a provider, every request carries `session_id = <run_id>:<agent>`. Anthropic models get the top-level `cache_control`, and `Usage` records `cached_tokens` and `cache_write_tokens`. Whether a different `response_format` per step breaks the cache could not be checked offline; it is to-do item 2.
+**Caching result (13.12):** OpenRouter's docs say a manual `provider.order` turns sticky routing off. So instead of pinning a provider, every request carries `session_id = <run_id>:<agent>`. Anthropic models get the top-level `cache_control`, and `Usage` records `cached_tokens` and `cache_write_tokens`. Whether a different `response_format` per step breaks the cache could not be checked offline; it is to-do item 6.
 
 ## First smoke runs (13.12)
 
@@ -179,7 +191,7 @@ What they showed:
 - the **critic's `against_agent`** is an enum of the roster's experts and the critic;
 - the **status rules** are spelled out in the experts' and the critic's instructions;
 - **token floors** raised to 4000, 8000 and 12000 (low, medium, high effort), also applied at turn time;
-- the **final answers** run at the same time, and **`screen.parallel`** is on by default;
+- the **final answers** run at the same time, and **`screen.parallel`** is on by default (turned off again by the [P0 fixes](#p0-fixes-from-the-determinism-review-1312));
 - **local number ids** that already carry the turn's prefix are not renamed again; a local id that copies an existing ledger id is rejected;
 - 5 new offline tests (20 in all).
 
@@ -195,42 +207,173 @@ What they showed:
 - **No stalled call.** The longest turn in the three runs took 28 s. No turn failed and no event was logged.
 - **The chair's moderation is now the largest share of the time:** 145–183 s per run (about 30%).
 - **The old model was faster on wall time** (A 295 s, B 257 s) because its experts spoke at the same time. The new model makes a similar number of calls (43–62 turns against 39–55 for these ideas; about half of them are now the chair's), opens fewer issues (24–39 against 35–41) and has no open blocking issue at the end of any run (12–14 before).
-- **All three are `conditional`**, as in the old model; most missing data now ends as `data_gap` rather than as an open blocking issue. To-do 3 still applies.
+- **All three are `conditional`**, as in the old model; most missing data now ends as `data_gap` rather than as an open blocking issue. The analysis below explains why.
 - In sample A the chair skipped `raw_material` for the rest of the debate.
+
+## Output format and the verdict rule (13.12)
+
+### What the analysis of the runs found
+
+The runs analysed are in `outputs/dev/` (gitignored; each has `state.json`, `verdict.json`, `roster.json`, and `plan.json` when there is a plan). They were written in the old output format, before this change.
+
+| Run dir | What it is |
+|---|---|
+| `20261213-141602-sample-c` | first smoke run, screen fail (the trap) |
+| `20261213-141755-p02-hair-scalp-clay-md` | first smoke run, `not_valid` by the chair; the critic did not confirm the screen fail |
+| `20261213-142618-p01-face-clay-mask-md` | first smoke run, before the fixes (7 retries) |
+| `20261213-144023-sample-a` | stopped by the user; only `roster.json`, no state |
+| `20261213-151802-p01-face-clay-mask-md` | P01 after the fixes |
+| `20261213-152846-sample-a` | sample A after the fixes |
+| `20261213-153812-sample-b` | sample B after the fixes |
+
+All of them use the same roster (smoke profile). To reuse it, pass `--roster outputs/dev/20261213-151802-p01-face-clay-mask-md/roster.json`. The old-model baseline runs (`20261213-08*`, `-09*`) are in the same folder; [current-state.md](current-state.md) measures them.
+
+- **Why P01, A and B were all `conditional`.** The data pack has no lab data on whiteness, heavy metals, microbiology or swelling, no equipment prices and no cat-litter prices, and the agents cannot search the web. Every idea hits the same gaps and nothing is proven impossible, so the label mostly measured how thin the data is. For these three ideas `valid_with_changes` is a fair answer, and it matches the brief's own example (heavy metals missing → valid with changes).
+- **P02 was inconsistent.** It is almost the same case as P01, with the same gaps, but the chair chose `not_valid` with no conditions. The chair could pick either label for the same facts.
+- **The substance was good, the wording was not.** The reasons cited numbers and the conditions were concrete, and the critic overturned passes that were too generous. But P01's reasons began "Not valid on current evidence because…" under a `conditional` label; bookkeeping ("miscited ledger number", "duplicated ledger entries") appeared as conditions; 19 of the 99 `fact` numbers gave their source as just `input`; no number was an `assumption`, so the plans had no capacity target, price or payback.
+- **The outputs did not match the brief.** The label was `conditional`, verdict.json lacked `input_id`, `agents` and `rounds`, plan.json was free-form sections, `agent_log.jsonl` and `brief.md` were not written, and the runs went to `outputs/dev/<timestamp>-<slug>/`.
+
+### What changed
+
+The user agreed to items 1–3 of the proposal; item 4 (code computes and checks numbers) was declined for now, and item 5 (seed and a stability script) is waiting for the user. The principle: the model fills small typed slots, and code sets the label, picks what goes in each file and writes the frame of every sentence.
+
+1. **Output format matches the brief** ([run-lifecycle.md](run-lifecycle.md#outputs)).
+   - Code writes four files: `verdict.json` (`input_id`, `verdict`, `reasons`, `blocking_issues`, `changes_needed`, `agents`, `rounds`, plus our extras), `plan.json` (`process_steps`, `equipment`, `capacity_target`, `packaging`, `finance`), `agent_log.jsonl` (`time`, `agent`, `to`, `message`, `cites`) and the one-page `brief.md`.
+   - Every plan field has one owner, set in `pack.yaml` under `phases.plan.owners`; each planner's section schema has its own fields only, and code assembles plan.json. The chair's `assemble` writes only a summary.
+   - Number objects carry `how` (inference), `why` (assumption) or `what_would_resolve_it` (missing). A `fact` source must name a pack file; code turns `input` into the idea's source (`data/05_sample_inputs.md, Idea B`, a profile path, or `idea text`).
+   - `--deliver` writes `outputs/<input_id>/` (`P01`, `IDEA-B`, …) with the four files; `state.json` and `roster.json` go to its `trace/` folder, which is gitignored. That settles what to commit: the four files, never `trace/`.
+2. **Code sets the label from the issue list** ([speaking-model.md](speaking-model.md#the-verdict)). A confirmed screen fail or an `infeasible` blocking idea issue → `not_valid`; a standing (`open`, `answered`, `data_gap`) blocking idea issue → `valid_with_changes`; otherwise `valid`. `infeasible` needs a `fact` number and cannot be set after the critic's final review; the critic can reopen it. Issues about the record are minor and do not affect the label. The chair's decision must cite, together, every issue behind the label, and its changes (typed: `lab_test`, `supplier_quote`, …) must cover every standing blocking issue.
+3. **Clean wording** ([turn-layer.md](turn-layer.md#checking-a-reply), [lint.py](../src/tai/run/lint.py)). The checks cover selected decision and plan fields with some exceptions for names and claims. The intended rules are no verdict words, no internal or agent ids, no hedges, no Cyrillic, a word cap per field, and every quantity must be the value of a number the text cites. A failure is retried with feedback; on the last attempt a reply whose only problems are wording problems is accepted, and the problems are kept in `TurnRecord.warnings`. Code writes the frame for the label and changes. The wording checks cannot establish semantic agreement.
+
+### Checked offline against the real runs
+
+The new checks were replayed on the states of P01, A and B (no API calls):
+- no `fact` number would be rejected for its source; the 19 sourced `input` are now completed by code;
+- the wording check flags the contradicting verdict words in 5 of 5 P01 reasons, 2 of 3 for A and 1 of 6 for B, plus one reason over the length cap.
+
+### Smoke run of the new format (13.12)
+
+The user approved it. Same roster and profile as the runs above (`--roster outputs/dev/20261213-151802-p01-face-clay-mask-md/roster.json`), with `--deliver --out outputs/dev/newfmt-1312`, so each idea has its own folder (`P01/`, `P02/`, `IDEA-A/`, `IDEA-B/`, `IDEA-C/`) with the four files and `trace/`. Three runs ran at the same time (C then P01, A then B, and P02); no call stalled.
+
+| Idea | Label before (method) | Label now (method) | Turns (chair) | Wall time | Cached prompt | Issues by status | Retries | Brief words |
+|---|---|---|---|---|---|---|---|---|
+| sample C | not_valid (screen_fail) | **not_valid** (screen_fail) | 6 (3) | 75 s | 35% | 3 open, 2 data_gap | 1 | 436 |
+| P02 | not_valid (chair) | **valid_with_changes** | 56 (29) | 653 s | 75% | 18 data_gap, 7 resolved, 2 open, 1 answered | 4 | 1078 |
+| P01 | conditional (chair) | **valid_with_changes** | 60 (31) | 733 s | 79% | 24 data_gap, 10 resolved, 4 open, 1 answered | 6 | 1111 |
+| sample A | conditional (chair) | **valid_with_changes** | 63 (30) | 634 s | 60% | 15 data_gap, 10 resolved, 3 open | 5 | 1279 |
+| sample B | conditional (chair) | **valid_with_changes** | 58 (30) | 620 s | 85% | 16 data_gap, 14 resolved, 1 open | 4 | 1328 |
+
+"Before" is the last earlier run of each idea (P02 and C: the first smoke runs; P01, A, B: the rerun after the fixes).
+
+What it showed:
+
+- **The labels are consistent.** P01 and P02, almost the same case with the same gaps, now both get `valid_with_changes`; before, the chair gave P02 `not_valid` with no conditions. No issue ended `infeasible`; every blocking issue still standing is a data gap with a typed change (7–8 changes per debated idea). Sample C is still the trap, with no plan and no changes.
+- **The reasons passed the wording checks.** A later audit found record issue references in the critic’s opinion in P01 and P02, and ledger IDs in issue details in A, B and P01. No reply needed the last-attempt acceptance: `TurnRecord.warnings` is empty in all five runs.
+- **The cost is more retries.** 4–6 per debated run (0 in the rerun before), almost all in plan sections: `claims` items over 20 words or naming ledger ids (the `regulatory_compliance` planner in every run), the word "conditional" in a process step or capacity reason, and competitor prices cited from numbers that are not facts. Wall time rose 10–17% (P01 644 → 733 s, A 565 → 634 s, B 528 → 620 s); part of it is the three runs sharing the free endpoint.
+- **A bug in the screen-fail reasons.** After a screen fail every reason is shown as "Rules it out", including sample C's reasons that only say lab data and the EU route are missing (`_effect` in [outputs.py](../src/tai/run/outputs.py) returns `rules_out` for every reason when the method is `screen_fail`). **Fixed the same day:** after a screen fail a reason is `rules_out` only if it cites a `fact` or `inference` number, otherwise `also_unknown` ("Also unknown" in the brief); replayed on sample C, its two missing-data reasons become `also_unknown`.
+- **`brief.md` is not one page.** The debated runs give 1078–1328 words; the reasons list, the blocking issues, the unknowns and the plan summary are each long.
+- **The plans still lack money figures.** In all four plans `price_per_unit`, `cost_per_unit`, `capex` and `payback_months` are `missing`; each run has exactly one `assumption` (the capacity target in P01, P02 and B). Competitor prices: 3 facts in P01, 2 in A, none in P02 and B. In P02 the critic challenged the comparability of seven draft references and accepted their removal. The brief expects labelled assumptions here; item 4 of the proposal (code computes numbers) and the task text decide this.
+- **The free model reports no cost** ($0.0000), so the brief's cost per run still needs a paid profile.
+
+
+## Harness contract proposal (13.12)
+
+**Original proposal, retained for context.** The [later review](harness-determinism.md#disposition-of-the-existing-proposals) replaces G and the smoke targets below. Financial assumptions and new API calls still need approval.
+
+### Where the retries of the new-format run came from
+
+20 retries in the five runs (C 1, P02 4, P01 6, A 5, B 4):
+
+| Cause | Retries | Where |
+|---|---|---|
+| over the word cap only | 5 | `claims` (P02 t043, A t046, A t056, B t043), `quality_checks` (A t042) |
+| over the cap plus ids in the text, a verdict word or non-fact competitor prices | 4 | `claims` (P01 t041, t045, t057), `packaging_format.form` (A t058) |
+| competitor prices that are not facts | 5 | P02 t045, t053; A t048; B t045, t053 |
+| ids or "conditional" in the text, no length problem | 3 | P01 t039 (twice), B t051 |
+| other slips | 3 | C t003 (issue ids), P01 t002 (chair number refs), P02 t019 (null value) |
+
+8 of the 9 length cases are in fields whose schema description states **no** word cap (`Claims` and `PackagingFormat` in [schema.py](../src/tai/run/schema.py)), although `MAX_WORDS` in [state.py](../src/tai/run/state.py) enforces one. When an agent retried, its own rewrite kept the conditions that mattered ("remove unless reclassified", "unproven until lab and conformity evidence exist").
+
+### Rejected: shortening with a summarization model
+
+The user asked whether `scaledown/summarize` (OpenRouter; $0.04 per 1M input tokens, $0 output) could shorten over-long texts instead of a retry. Rejected, with the user's agreement:
+- its OpenRouter page documents no target length, no instructions and no JSON mode, only `max_tokens`, which truncates;
+- it is built to condense long documents, while here 22–35 words must become at most 20 while keeping the conditions;
+- an outside model's rewrite would sit in `agent_log.jsonl` under the agent's name;
+- at most 5 of the 20 retries would go, and the shortened text still has to pass the wording check.
+
+The user also judged that **post-processing model text in code is not a real solution**. The earlier idea of letting code strip ids from the prose is dropped. Code keeps the label rule and the rendering of the files, and does not rewrite model text.
+
+### Diagnosis: the model learns the rules from rejections
+
+1. **A rule lives in several places, and some never reach the model.** Word caps are in `MAX_WORDS` ([state.py](../src/tai/run/state.py)) and copied by hand into some field descriptions ([schema.py](../src/tai/run/schema.py)), not into `Claims` or `PackagingFormat`. "Competitor prices are facts" is checked in `_section_errors`, and the current `PLAN_FIELD_MODELS` description says “each a fact with its row.” The schema still accepts arbitrary ID strings and lacks an explicit reason for an empty list.
+2. **Role prompts carry process rules, and they go stale.** The creator wrote labels and rules into the system prompts. The reused roster's chair prompt still says "decide valid, conditional or not_valid" and "Conditional only for concrete conditions … not for missing data alone". Nothing detects a roster made for older rules, and the new-format smoke run used that roster.
+3. **Rules conflict.** `RULES` in [context.py](../src/tai/run/context.py) says "Do not invent facts, suppliers, prices or figures"; every role prompt repeats it, and `unit_economics` adds "never fill a gap with an invented figure: mark it missing". The `drafts` task explicitly prohibits assumed prices and costs. Each observed plan has price, cost, capex and payback `missing`. `RULES` also says "Refer to issues by id (I1, I2, ...)", while output fields reject ids in the text.
+4. **A rejected reply is regenerated whole,** so fixing one field can break another (P01 t039: the retry fixed a verdict word and added an id).
+
+### The proposed changes
+
+- **A. One specification per output field.** Its word cap, the plain-wording rules, the number kinds it takes and what to write when there is no data are written once. Code generates from it the schema description, a "rules for this step" block in the task text, and the checks (`MAX_WORDS` and the hand-written caps go). A test asserts that every rule the checker enforces for a step appears in what the model sees for that step. This is the user-agreed item: "the limits should have been said earlier".
+- **B. Role prompts hold the role only.** The creator ([creator.py](../src/tai/bootstrap/creator.py)) writes area, expertise and focus. All process rules (labels, statuses, number kinds, wording, citing) come from code-owned text (`RULES`, `HOW_*` in [context.py](../src/tai/run/context.py)). Bootstrap rejects a role prompt that states process rules (label names, verdict words). Each roster records the contract version it was made for, and an older roster is refused. Needs a new roster.
+- **C. One way to cite.** Ids only in `issue_ids` and `number_ids`, in the debate too; prose speaks of findings. `RULES` changes accordingly.
+- **D. Every field has an honest empty answer.** `competitor_prices`: fact rows, or "none in the data" with what would give them. `claims`: each item `{claim, why}`. Money fields: a fact, an inference (how), an assumption (why and its basis) or `missing` (what would resolve it), with the expected kinds named in the field description.
+- **E. An assumptions rule.** "Do not invent figures" becomes: a fact comes only from a file; an assumption is allowed where a plan field needs a value, labelled, with why and the numbers it rests on (e.g. a price from cited competitor prices), and never presented as a fact. Changes `RULES`, the planners' task texts and the creator's prompt. Item 4 (code computes numbers) stays separate and not started.
+- **F. One short worked example per output step,** generated from the field specifications and run through the same checks in a test, so it cannot drift.
+- **G. Retries repair instead of regenerating.** The feedback names each failing field and restates its rule, and asks to change only those fields; code checks that the other fields came back unchanged. Retries stay as the safety net.
+
+The core is A, B, D and E; C, F and G are refinements. Estimated work: A, C, D, F and G about half a day (no API calls); B and E about 2 hours plus one bootstrap call; then a smoke run of P01, P02, A, B and C (about 15 minutes). Both calls need the user's approval.
+
+**Targets for that smoke run:**
+- at most 1 retry per run, none for length or ids;
+- no `TurnRecord.warnings`;
+- every plan has a fact or an assumption for price and capex;
+- the same labels as the new-format run (C `not_valid`; P01, P02, A, B `valid_with_changes`).
+
+With a new roster, the comparison with earlier runs rests on these targets and the labels.
+
+### Decisions still open after the audit
+
+1. The new goal rules out G. The [failure policy](harness-determinism.md#6-switch-off-every-retry-together) proposes withholding delivery if a required expert or reviewer fails. This tightens the existing skip policy and needs agreement. **Partly agreed on 13.12:** a planner that owns plan fields and delivers nothing fails the run. Other lost experts and reviewers are still skipped.
+2. ~~Financial assumptions (E).~~ **Approved by the user on 13.12:** a plan field that needs a value may be a labelled `assumption`, with why and the facts it rests on, never presented as a fact. Not built yet (to-do 2).
+3. A new roster (B) and live comparisons still need approval.
+
+## P0 fixes from the determinism review (13.12)
+
+The six P0 reproductions and the P1 lint case of the [review](harness-determinism.md#risks-reproduced-offline) are fixed, each with a regression test (27 → 37 offline tests). No API calls were made.
+
+| Bug | Fix | Code |
+|---|---|---|
+| Concurrent screeners checked against a state the other changes | `screen.parallel` is off by default (decision 1 again); screeners run in creator order | [phases.py](../src/tai/orchestrator/phases.py) |
+| A screener's `result: pass` hid a failed check | The reply has no `result`; code fails a screener on any `fail` check, and a `fail` check must cite a `fact` or `inference` | [schema.py](../src/tai/run/schema.py), [state.py](../src/tai/run/state.py), [orchestrator.py](../src/tai/run/orchestrator.py) |
+| The chair could mark an `infeasible` or `resolved` issue a data gap | Only an `open` or `answered` issue, and in the plan only a plan issue | [state.py](../src/tai/run/state.py) |
+| The answers to the final question changed issues after the critic's final review (sample A: I19, I20, I21 `open` → `answered`) | Their envelope (`no_issues`) has no issues | [schema.py](../src/tai/run/schema.py) |
+| The plan changed debate issues, so the verdict and the final state disagreed (18 changes in A, P01, P02) | Issues from before the plan are settled: a status change becomes a note, the plan's step texts say so, and nobody sets `infeasible` in the plan. `check_label` fails the run if the label recomputed at the end differs from the published one | [state.py](../src/tai/run/state.py), [orchestrator.py](../src/tai/run/orchestrator.py) |
+| A failed economics draft still ended the run `done` | A planner with no section fails the run (no `plan.json`); the chair cannot skip an expert or end drafting before it has spoken; `brief.md` reads only a plan this run wrote | [orchestrator.py](../src/tai/run/orchestrator.py), [outputs.py](../src/tai/run/outputs.py) |
+| Local ids `n1` and `t001.n1` in turn 1 collided in the ledger | Rejected | [state.py](../src/tai/run/state.py) |
+| `7 USD` and `25kg` passed the quantity check | A figure with a money or physical unit is never an exempt count | [lint.py](../src/tai/run/lint.py) |
+
+**Replayed on the five saved runs** (`outputs/dev/newfmt-1312/`): no reply would have been rejected and no run would have failed under the new rules. The lint change flags no accepted decision or plan text, both screen fails cite facts, and every chair data gap was on an `open` issue. So the fixes should add no retries. They change only the 18 plan-phase status changes and the three final-answer updates above. Still open from the review: evidence type of competitor prices, and record ids in the critic's opinion and issue details (to-do 1).
 
 ## To do
 
-1. **Analyze the new-model runs (next; no API calls).** The runs are in `outputs/dev/` (gitignored; each has `state.json`, `verdict.json`, `roster.json`, and `plan.json` when there is a plan):
-
-   | Run dir | What it is |
-   |---|---|
-   | `20261213-141602-sample-c` | first smoke run, screen fail (the trap) |
-   | `20261213-141755-p02-hair-scalp-clay-md` | first smoke run, `not_valid` by the chair; the critic did not confirm the screen fail |
-   | `20261213-142618-p01-face-clay-mask-md` | first smoke run, before the fixes (7 retries) |
-   | `20261213-144023-sample-a` | stopped by the user; only `roster.json`, no state |
-   | `20261213-151802-p01-face-clay-mask-md` | P01 after the fixes |
-   | `20261213-152846-sample-a` | sample A after the fixes |
-   | `20261213-153812-sample-b` | sample B after the fixes |
-
-   All of them use the same roster (smoke profile). To reuse it, pass `--roster outputs/dev/20261213-151802-p01-face-clay-mask-md/roster.json`. The old-model baseline runs (`20261213-08*`, `-09*`) are in the same folder; [current-state.md](current-state.md) measures them. `RunState.load(run_dir)` and `report()` in [scripts/run_idea.py](../scripts/run_idea.py) give the summary.
-
-   What to look at:
-   - **Verdicts.** Are the reasons, conditions and positions sound, and do they cite the right issues and numbers? Why did P01 move from `not_valid` (old tally) to `conditional`, and why did the critic not confirm P02's screen fail? See to-do 3 on the spread.
-   - **The chair.** Are its notes useful and free of agent names to experts? When did it skip an expert (`raw_material` in sample A) or end a phase, and was that right? Its moderation is about 30% of the wall time.
-   - **Questions.** 8 questions after the fixes; the decision model routed 3. Check the probabilities in `state.questions` against the threshold of 0.6, and whether the answers helped the asker.
-   - **Issues.** Most end as `data_gap`. Check that these are real data gaps and not problems closed too easily, and that `resolved` issues were really resolved by the critic.
-   - **Plans.** Quality of the sections, the revisions, and the `open_points`.
-   - **Cost drivers.** Prompt size per agent over a run (the chair's and the critic's pools pass 100K), and cached tokens per agent.
-
-2. **Cache check on the dev profile (needs the user's approval: paid API calls).**
-   - The smoke rerun after the fixes is done (table above).
+1. **Implement the [retry-free harness plan](harness-determinism.md#implementation-order).** The P0 fixes are done. Next, in this order (agreed with the user, deadline-sized):
+   - **Typed plan fields with one place for each cap** (proposals A, C, D): claim and condition split, competitor prices as a selection of price facts or an explicit gap, a short pack form, caps in the schema descriptions. This should remove most of the 17 draft/revision retries.
+   - **Public-field validation:** no record ids in the critic's opinion or issue details.
+   - **`brief.md` on one page,** in code that renders files (not model text): the debated runs give 1078–1328 words; target about 500. Fewer reasons, blocking issues and unknowns, a shorter plan summary, and no "missing (missing)".
+   - Drop the turn-level retry only once a smoke run shows about 0–1 retries per run. Keep a bounded HTTP retry for 429/503/timeouts on the free endpoint. Agree on the rest of the stricter delivery failure policy first.
+   - Bootstrap and smoke runs still need approval. Update [turn-layer.md](turn-layer.md) (checks, retries), [bootstrap.md](bootstrap.md) (role prompts, roster version), [run-lifecycle.md](run-lifecycle.md) (plan fields) and the README in the same change.
+2. **Labelled financial assumptions (proposal E; approved 13.12, not built).** Rewrite `RULES` in [context.py](../src/tai/run/context.py), the `drafts` task in [schema.py](../src/tai/run/schema.py) (today: "a price, cost or test result is never an assumption") and the economics role text in [pack.yaml](../domain_packs/bentonite/pack.yaml): a fact comes only from a file; a plan field that needs a value may be an `assumption` with why and the facts it rests on (for example a price from cited competitor prices); never presented as a fact. Needs a new roster (proposal B), so one bootstrap call (approval).
+3. **Repeatability (item 5 of the proposal; waiting for the user).** Pass a fixed `seed` where the provider supports it, and add a script that runs one input twice and lists what differs (label, blocking issues, change types). The brief asks the report to explain the difference.
+4. **Code computes and checks numbers (item 4 of the proposal; not started, at the user's request).** Payback, price per kg and currency conversion by code; competitor prices read from the cited CSV rows; for each `fact`, a check that the value appears in the cited file.
+5. **README: how to add a new agent.** The brief requires it in the README; it is not written yet.
+6. **Cache check on the dev profile (needs the user's approval: paid API calls).**
    - On the dev profile (paid DeepSeek): check whether a step change (a new `response_format`) drops the cached tokens, per provider, and report it.
    - Optional, if wall time is still too long: let code skip the chair's moderation after a turn that asked nothing, opened no blocking issue and changed no status. This changes the design (the chair would no longer see every turn as it happens), so it needs the user's decision.
-3. **What `conditional` means.** In the old model, 9 of 12 smoke runs were `conditional`, because agents marked missing data as blocking. The `decide` task now says that missing data alone is a data gap, not a condition. So far every debated run but P02 is `conditional` (P01, A and B, twice for P01). Check the spread across more ideas and tune the task text if needed.
-4. **Tune after the first runs.** Revisit the caps (D5), the router threshold, the moderation prompt (length of the extra text) and the cache TTL. Check that the chair's notes name no agents to experts: rejected attempts show up in `TurnRecord.errors`.
-5. **Deliverable runs.** Ideas A, B, C and P01–P09 with `--out outputs`; each run saves its `roster.json`. Before committing `outputs/<run_id>/`, decide what goes in. `state.json` holds the idea text, quotes from `data/` and every pool, and `data/` must never be made public. The safe default is to commit `verdict.json`, `plan.json` and `roster.json` only. **Waiting for the user's answer.**
-6. **CLAUDE.md wording.** "The orchestrator is code (a state machine)" still holds: code runs the phases and checks every chair decision. But the chair now decides the verdict. Reword it if the user agrees. **Waiting for the user's answer.**
-7. **Merge** branch `speaking-model` into `main` once the first runs look right.
+7. **Tune after the runs.** Revisit the caps (D5), the router threshold, the moderation prompt (length of the extra text), the word caps in `MAX_WORDS` and the cache TTL. Check that the chair's notes name no agents to experts: rejected attempts show up in `TurnRecord.errors`.
+8. **Deliverable runs (another session).** Ideas A, B, C and P01–P09 with `--deliver`. Commit the four files in each `outputs/<input_id>/` (`agent_log.jsonl` is required by the brief); `trace/` is gitignored because `state.json` quotes the confidential `data/`. Which model profile to use is the user's decision.
+9. **CLAUDE.md wording.** "The orchestrator is code (a state machine)" holds again: code runs the phases, checks every chair decision and sets the label. Reword only if the user wants to mention the chair. **Waiting for the user's answer.**
+10. **Merge** branch `speaking-model` into `main` once the smoke run after to-do 1 looks right.
+11. **Commit.** All of 13.12's output-format work, the screen-fail fix and the P0 fixes are uncommitted; ask the user. After committing, set the as-of commit line in [docs/README.md](README.md).
 
 ## How to run
 
@@ -242,6 +385,8 @@ set -a; source .env; set +a    # OPENROUTER_API_KEY, AGENT_CREATOR_MODEL, AGENT_
 uv run pytest                  # offline, no API calls
 uv run python scripts/run_idea.py domain_packs/bentonite --data data --save-roster /tmp/roster.json --idea sample:C
 uv run python scripts/run_idea.py domain_packs/bentonite --data data --roster /tmp/roster.json --idea P01
+# Deliverable layout: outputs/<input_id>/ (verdict.json, plan.json, agent_log.jsonl, brief.md) + trace/ (gitignored)
+uv run python scripts/run_idea.py domain_packs/bentonite --data data --roster /tmp/roster.json --idea P01 --deliver
 
 # Server: runs go to TAI_RUNS_DIR (default outputs/dev)
 uv run uvicorn tai.api.app:app --port 8000
@@ -258,5 +403,8 @@ curl -X POST localhost:8000/runs -H 'content-type: application/json' -d '{"idea"
 - **Free models stall.** The free Meta endpoint sometimes holds a call for minutes and then returns a 504 inside a `200`, or a reply cut off after a few characters. The 180 s deadline bounds this; on the free profile expect some skipped expert or critic turns when the upstream is busy.
 - **Keep `response_format` stable within an agent's pool.** Per-turn enums (for example the chair's allowed `next` actions) would change the schema from turn to turn and may break the prompt cache; normalize or check in code instead.
 - **Cache lifetime.** Provider caches expire after a few minutes. In a sequential run an expert may wait longer than that between turns, so expect some cache misses. Measure them; don't guess.
+- **Old states do not load.** `state.json` files written before 13.12 use the label `conditional` and no longer validate; read them as plain JSON.
+- **Wording problems do not fail a turn on the last attempt.** They are accepted and kept in `TurnRecord.warnings`, so check the warnings after each run: they mean an output text broke a wording rule.
+- **Rosters go stale.** A roster keeps the process rules its creator wrote at bootstrap. The roster of the 13.12 smoke runs tells the chair about `conditional`. Until change B is built, check a reused roster's prompts against the current rules.
 - **Data rules.** `data/` is confidential and gitignored. It may be sent to the LLM API only. Never contact the companies or suppliers named in it.
 - **LLM gateway.** All LLM calls go through OpenRouter, including the routing model. Do not use the Anthropic SDK.

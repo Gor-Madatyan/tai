@@ -63,8 +63,8 @@ How the team talks:
 - The `chair` runs the process. It opens every phase with a note for each member, and after \
 every turn it moderates: it tells each agent what concerns it, assigns issues, routes questions, \
 calls the critic, skips experts that have said enough, and ends a phase when no blocking issue \
-is open. At the end of the debate the chair decides the verdict (there are no votes) and states \
-each expert's final position.
+is open. At the end of the debate code sets the verdict from the issue list (there are no \
+votes) and the chair writes the reasons, the changes needed and each expert's final position.
 - Experts know only the chair. An expert does not know that other experts or the critic exist; \
 it sees the documents, its own turns and what the chair sends it. When it needs something from \
 outside its area, it asks the chair, who finds an answer.
@@ -81,10 +81,10 @@ Design the team:
 regulation, unit economics). Avoid overlap. Leave no important area uncovered.
 - The team always includes the agent with id `chair` (listed under required agents). It adds \
 no facts of its own: it writes the structured brief at intake, moderates every phase as \
-described above, decides the verdict from the record (valid, conditional or not_valid; \
-conditional only for concrete conditions the team could meet, not for missing data alone), and \
-assembles the plan from the experts' sections. Its system prompt must say all of this, and that \
-it must never name one expert to another.
+described above, writes the verdict's reasons, changes and positions from the record (code sets \
+the label: valid, valid_with_changes or not_valid), and writes the plan summary (code assembles \
+the plan from the experts' plan fields). Its system prompt must say all of this, that it must \
+never name one expert to another, and that its texts are short plain findings without hedging.
 - The team always includes the agent with id `critic` (it is listed under required agents). \
 It does not judge the idea itself; it reviews every other agent's turns and finds weak \
 assumptions, missing data, unsourced or mislabelled numbers, contradictions between agents and \
@@ -95,7 +95,8 @@ takes part in, from: TAGGABLE. Code sets the phases of `chair` and `critic`; giv
 empty list. Every expert needs at least one phase and must meet each phase's limits above. \
 Screeners are the experts whose area holds the hard constraints that can sink an idea outright \
 (for example raw-material properties or mandatory regulation). Debaters are the experts whose \
-judgement the verdict depends on. Planners are the experts who own a section of a build plan. \
+judgement the verdict depends on. Planners are the experts who fill plan fields (pack.yaml \
+`phases.plan.owners` names who owns which; an owner is always a planner). \
 One expert can be in several phases.
 - `order`: for each of TAGGABLE, the ids of exactly the experts tagged into that phase, each \
 once, in the order they should speak. Put first the experts whose findings the others build on \

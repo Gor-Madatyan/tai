@@ -51,3 +51,20 @@ team:
     Input ideas arrive as Russian product profiles or short notes in Russian or English;
     agents read Russian and answer in English. The data is incomplete on purpose and some
     profile fields contradict each other: agents must say so instead of guessing.
+
+# Who fills which plan field. Code assembles plan.json from these fields; a field nobody delivers
+# is written as missing. Every owner takes part in the plan phase.
+phases:
+  plan:
+    owners:
+      process_steps: process_equipment
+      equipment: process_equipment
+      capacity_target: process_equipment
+      quality_checks: raw_material
+      packaging_format: market_pricing
+      claims: regulatory_compliance
+      price_per_unit: market_pricing
+      competitor_prices: market_pricing
+      cost_per_unit: unit_economics
+      capex: unit_economics
+      payback_months: unit_economics

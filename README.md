@@ -57,11 +57,11 @@ Directories are implied by the paths. Binary files are not supported.
 
 Before activation, `AGENT_CREATOR_MODEL` reads every pack file and designs the expert team. For each agent it picks an id, a name, a role, a model from the catalog, `max_tokens`, `reasoning_effort` (low, medium or high) and a self-contained system prompt. The request blocks until this is done, usually 30–90 s.
 
-Code checks the result: the agent count, unique snake_case ids, required roles present, models in the catalog, `max_tokens` at most 32000, prompts that are not too short, the speaking order, and at least 128K context for the chair's and the critic's models. If a check fails, the errors go back to the creator, up to 3 attempts. An empty or cut-off creator response (its output is capped at 32K tokens) is retried with a new seed. Because reasoning tokens count toward `max_tokens`, code raises any agent's `max_tokens` to a floor for its reasoning effort: 1000 for low, 2000 for medium, 4000 for high. If bootstrap still fails, the request returns `502` and the previous pack stays active. The roster is kept in memory with the pack, so every push runs bootstrap again.
+Code checks the result: the agent count, unique snake_case ids, required roles present, models in the catalog, `max_tokens` at most 32000, prompts that are not too short, the speaking order, and at least 128K context for the chair's and the critic's models. If a check fails, the errors go back to the creator, up to 3 attempts. An empty or cut-off creator response (its output is capped at 32K tokens) is retried with a new seed. Because reasoning tokens count toward `max_tokens`, code raises any agent's `max_tokens` to a floor for its reasoning effort: 4000 for low, 8000 for medium, 12000 for high. If bootstrap still fails, the request returns `502` and the previous pack stays active. The roster is kept in memory with the pack, so every push runs bootstrap again.
 
 Every team has two built-in agents. Code adds them to `required_roles` even when the pack doesn't list them. A pack can list either one to reword its description, but cannot remove it. Both count toward `max_agents`.
 
-- `chair` runs the process and adds no facts of its own. It writes the structured brief, opens every phase, moderates the debate and the plan after every turn (what each agent is told, who answers a question, whom to skip, when a phase ends), decides the verdict and assembles the plan.
+- `chair` runs the process and adds no facts of its own. It writes the structured brief, opens every phase, moderates the debate and the plan after every turn (what each agent is told, who answers a question, whom to skip, when a phase ends), writes the verdict's reasons, changes and positions (code sets the label), and writes the plan summary (code assembles the plan).
 - `critic` does not judge the idea itself. It sees every turn and reviews the other agents' outputs for weak assumptions, missing data, unsourced numbers and contradictions, and gives a final opinion on the verdict.
 
 The creator tags every other agent (an *expert*) with the phases it takes part in, and gives the order in which the experts speak in each phase (`order` in the roster). Code checks the counts and the orders and retries on a violation, like any other roster error. Code fixes the phases of `chair` and `critic`. See [Phases](#phases).
@@ -125,10 +125,16 @@ intake -> screen -+-> debate -> verdict -+-> plan -> end
 | `intake`  | chair | normalize the raw idea into a brief | always to screen | |
 | `screen`  | chair + 1–2 tagged experts + critic | chair opens -> checks in order -> critic reviews (confirms or rejects each fail) | a confirmed fail skips the debate (code fixes not_valid) | |
 | `debate`  | chair + ≥2 tagged experts + critic | chair opens -> up to `max_rounds` passes over the experts in order, the chair moderating after every turn | the chair ends it when no blocking issue is open, or a cap does | |
-| `verdict` | chair + critic (+ debate experts for the final question) | critic's final opinion -> chair's final question -> experts answer -> chair decides | not_valid ends the run | `verdict.json` |
-| `plan`    | chair + ≥1 tagged expert + critic | chair opens -> drafts in order (moderated) -> critic review -> revise (×`max_revisions`) -> critic re-review -> chair assembles | | `plan.json` |
+| `verdict` | chair + critic (+ debate experts for the final question) | critic's final opinion -> chair's final question -> experts answer -> code sets the label -> chair writes reasons, changes, positions | not_valid ends the run | `verdict.json` |
+| `plan`    | chair + ≥1 tagged expert + critic | chair opens -> each planner fills its plan fields, in order (moderated) -> critic review -> revise (×`max_revisions`) -> critic re-review -> chair summary; code assembles | | `plan.json` |
 
-Agents speak one at a time, except the screen checks and the answers to the chair's final question, which are independent and run at the same time. Experts know only the chair: they ask it questions (`ask_chair`), and it routes each question to the agent best placed to answer, with the decision model above the threshold. Verdict labels are `valid`, `conditional` and `not_valid`. There are no votes: the chair decides the label from the record and states every debate expert's final position with the issues and numbers it relies on. Code checks the decision (for example, no `valid` while a blocking issue is open). After a confirmed screen fail, code fixes the label at `not_valid` and the chair only explains it. See [docs/speaking-model.md](docs/speaking-model.md).
+Agents speak one at a time, except the screen checks and the answers to the chair's final question, which are independent and run at the same time. Experts know only the chair: they ask it questions (`ask_chair`), and it routes each question to the agent best placed to answer, with the decision model above the threshold. Verdict labels are the brief's: `valid`, `valid_with_changes` and `not_valid`. There are no votes, and the chair does not choose the label either: **code sets it from the issue list**, so the same record always gives the same verdict.
+
+- `not_valid`: a confirmed screen fail, or a blocking issue marked `infeasible` (its cited facts show no change can fix it).
+- `valid_with_changes`: a blocking issue still stands that a change, test, quote or figure could settle.
+- `valid`: no blocking issue stands.
+
+Missing data is a `data_gap`, never `infeasible`. The chair then writes the reasons, the changes needed (typed: lab test, supplier quote, ...) and every debate expert's final position. Code checks that the reasons and changes cover the standing issues, and that their texts are plain: no verdict words, ids, hedging or uncited figures. See [docs/speaking-model.md](docs/speaking-model.md) and [docs/turn-layer.md](docs/turn-layer.md#checking-a-reply).
 
 The caps live in an optional `phases:` section of `pack.yaml`. Code has defaults and hard ceilings. An invalid section returns `422`.
 
@@ -140,38 +146,42 @@ phases:
   screen:  { max_turns: 8, parallel: true }     # ceiling 20; false runs the checks one by one
   debate:  { max_rounds: 3, max_turns: 150 }    # passes ceiling 5, turns ceiling 250
   verdict: { max_turns: 12 }                    # ceiling 20
-  plan:    { max_revisions: 1, max_turns: 100 } # revisions ceiling 2, turns ceiling 200
+  plan:
+    max_revisions: 1                            # ceiling 2
+    max_turns: 100                              # ceiling 200
+    owners:                                     # plan field -> the expert that fills it
+      process_steps: process_equipment
+      capex: unit_economics                     # ... one entry per field you want filled
 ```
 
 Phase caps count every turn, the chair's moderation turns included.
 
+`plan.owners` gives each plan field to one expert. The fields are `process_steps`, `equipment`, `capacity_target`, `quality_checks`, `packaging_format`, `claims`, `price_per_unit`, `competitor_prices`, `cost_per_unit`, `capex` and `payback_months`. An owner always takes part in the plan phase. A field without an owner is written as `missing`. When you add an expert that should plan, give it fields here. The bentonite pack's mapping is in [domain_packs/bentonite/pack.yaml](domain_packs/bentonite/pack.yaml).
+
 ### Runs: `POST /runs` and `GET /runs/{run_id}`
 
-`POST /runs` with `{"idea": "...", "idea_source": "P01"}` starts a run of the active pack and returns `202` with a `run_id` at once. A run takes several minutes. It keeps the pack it started with, so a later `PUT /pack` does not change it. `GET /runs/{run_id}` returns the status (`running`, `done` or `failed`), the current phase, the turn count, the last turn, the number of questions, events (skipped turns, unanswered questions), the verdict and its method, and, once they are written, the contents of `verdict.json` and `plan.json`. A run keeps its state in memory and writes `state.json` only when it ends, so `GET` reads a running run from memory and a finished one from disk. Runs are written to `TAI_RUNS_DIR` (default `outputs/dev/`, which is gitignored). Without a pack loaded, `POST /runs` returns `404`.
+`POST /runs` with `{"idea": "...", "idea_source": "data/01_product_profiles/P01_face_clay_mask.md"}` (and an optional `input_id`) starts a run of the active pack and returns `202` with a `run_id` at once. A run takes several minutes. It keeps the pack it started with, so a later `PUT /pack` does not change it. `GET /runs/{run_id}` returns the status (`running`, `done` or `failed`), the current phase, the turn count, the last turn, the number of questions, events (skipped turns, unanswered questions), the verdict and its method, and, once they are written, the output files (`verdict.json`, `plan.json`, `agent_log.jsonl` as a list of lines, `brief.md` as text). A run keeps its state in memory and writes `state.json` only when it ends, so `GET` reads a running run from memory and a finished one from disk. Runs are written to `TAI_RUNS_DIR` (default `outputs/dev/`, which is gitignored). Without a pack loaded, `POST /runs` returns `404`.
 
 The orchestrator ([src/tai/run/orchestrator.py](src/tai/run/orchestrator.py)) runs the phases in order: intake, screen, then debate or (after a confirmed screen fail) straight to verdict, then plan unless the verdict is `not_valid`. One agent speaks at a time. A chair turn that fails fails the run. An expert or critic turn that fails or hits a cap is logged and skipped. See [docs/run-lifecycle.md](docs/run-lifecycle.md).
 
-`verdict.json` has these fields:
+A run writes the brief's four files, all built by code from the run state:
 
-- `verdict` and `method` (`chair` or `screen_fail`), and `screen_fails`;
-- `reasons`, `conditions` and `open_questions`;
-- `positions`: every debate expert's final stance, with the issues and numbers it relies on;
-- `critic_final_opinion` and `final_question`;
-- `open_blocking_issues`, and `issues`: every issue with its phase, status and last note.
+- **`verdict.json`**: `input_id`, `verdict`, `reasons` (each `{effect, finding, numbers}`), `blocking_issues`, `changes_needed` (each `{type, action, issue_ids, numbers}`), `agents`, `rounds`. It also has `method` (`chair` or `screen_fail`), `positions`, `minor_issues`, `missing_data`, `screen_fails`, `critic_final_opinion` and `final_question`.
+- **`plan.json`** (none for `not_valid`): `process_steps`, `equipment` (with capacity), `capacity_target` (with why), `packaging` (form, pack size, allowed claims, claims to avoid), `finance` (cost and price per unit, competitor prices, CAPEX, payback months), `quality_checks`, and `fields_not_delivered`.
+- **`agent_log.jsonl`**: one line per message: time, agent, to, message, cites.
+- **`brief.md`**: one page for a manager.
 
-Code adds to `conditions` every issue still `open`, and to `open_questions` every `data_gap` issue, that the chair did not cite.
-
-In `verdict.json` and `plan.json`, every `number_ids` list becomes `numbers`, the full ledger entries `{id, label, value, unit, kind, source}`. Before a file is written, code refuses any JSON number outside such an entry.
+Every number is an object `{id, label, value, unit, kind, source}`, plus `how` (inference), `why` (assumption) or `what_would_resolve_it` (missing). Before a file is written, code refuses any JSON number outside such an object. A `fact` must name the pack file it is read from. See [docs/run-lifecycle.md](docs/run-lifecycle.md#outputs).
 
 From the command line:
 
 ```
 uv run python scripts/run_idea.py domain_packs/bentonite --data data --idea sample:C                 # bootstrap, then run
 uv run python scripts/run_idea.py domain_packs/bentonite --data data --roster roster.json --idea P01 # reuse a roster
-uv run python scripts/run_idea.py domain_packs/bentonite --data data --out outputs --idea P01        # a deliverable run
+uv run python scripts/run_idea.py domain_packs/bentonite --data data --deliver --idea P01           # a deliverable run: outputs/P01/
 ```
 
-Each run directory holds `state.json` (the full record, including every agent's message pool; written once, at the end of the run or when it fails), `roster.json` (the team that ran), `verdict.json` and, when there is a plan, `plan.json`. The script prints turns, prompt and cached tokens, cost, issues by status, and how questions were routed.
+A dev run writes everything to `outputs/dev/<run_id>/` (gitignored). A deliverable run (`--deliver`) writes the four files to `outputs/<input_id>/`, for example `outputs/P01/` or `outputs/IDEA-B/`. It puts `state.json` and `roster.json` in `outputs/<input_id>/trace/`, which is gitignored because `state.json` quotes the confidential data. The input id is derived from `--idea` (`P01`, `IDEA-B` for `sample:B`, `IDEA` for text) unless `--input-id` sets it. `state.json` is the full record, including every agent's message pool, written once, at the end of the run or when it fails. `roster.json` is the team that ran. The script prints turns, prompt and cached tokens, cost, issues by status, how questions were routed, the reasons and their effects, and how many wording problems were accepted on a last attempt.
 
 #### Single turns
 
@@ -187,7 +197,7 @@ uv run python scripts/run_turn.py domain_packs/bentonite --data data --roster ro
 
 ### Tests
 
-`uv run pytest` runs offline checks of the orchestrator (order, moderation, questions and routing, skipping, caps, the chair's verdict, pools), the roster checks, the output writers and `POST /runs`, with a scripted fake provider and a fake decision model (no API calls).
+`uv run pytest` runs offline checks of the orchestrator (order, moderation, questions and routing, skipping, caps, the verdict rule, pools), the roster checks, the wording and source checks, the four output files and `POST /runs`, with a scripted fake provider and a fake decision model (no API calls).
 
 ### `GET /pack`
 
