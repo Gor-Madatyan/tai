@@ -2,7 +2,7 @@
 
 tai is a small engine that runs a team of LLM agents over one product idea and writes a verdict (`valid`, `conditional` or `not_valid`) and, unless the idea is `not_valid`, a build plan. The engine is generic. Domain knowledge lives in a *domain pack* ([domain_packs/bentonite/](../domain_packs/bentonite/)) plus the confidential data pack (`data/`, gitignored). Code runs the process as a fixed state machine: the phases, the speaking order, the caps and the checks. Agents speak one at a time. Inside a phase the chair (an LLM) moderates and, at the end of the debate, decides the verdict, and code checks every one of its choices. All LLMs fill in structured messages, which code checks and folds into the run state.
 
-These pages describe the system **as of the sequential, chair-led speaking model (branch `speaking-model`, 13.12.2026)**, which has passed the offline tests but has not yet been run against real models. They explain how the code works and why. [current-state.md](current-state.md) still measures the **old** model (runs in `outputs/dev/`) as the baseline. The API reference stays in the root [README](../README.md). Status and to-do items stay in [handoff.md](handoff.md).
+These pages describe the system **as of commit `1aedeab` (13.12.2026, branch `speaking-model`): the sequential, chair-led speaking model**, which has passed the offline tests but has not yet been run against real models. They explain how the code works and why. [current-state.md](current-state.md) still measures the **old** model (runs in `outputs/dev/`) as the baseline. The API reference stays in the root [README](../README.md). Status and to-do items stay in [handoff.md](handoff.md).
 
 ## Reading order
 
