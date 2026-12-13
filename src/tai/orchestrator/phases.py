@@ -1,8 +1,8 @@
 """The fixed phase structure of a run.
 
 Phases are hardcoded. They fix only the coarse structure: who takes part, the step pattern, exit
-rules, caps and which outputs get written. What happens inside a step (turns, requests between
-agents, the issue tracker) belongs to the orchestrator, not to this module.
+rules, caps and which outputs get written. What happens inside a step (the speaking order,
+moderation, questions to the chair, the issue list) belongs to the orchestrator, not to this module.
 
     intake -> screen -+-> debate -> verdict -+-> plan -> end
                       |                      |
@@ -11,14 +11,16 @@ agents, the issue tracker) belongs to the orchestrator, not to this module.
 Membership:
 - `chair` and `critic` are built into every team; code fixes the phases they take part in.
 - Every other agent (an "expert") is tagged into one or more taggable phases by the agent
-  creator at bootstrap. Code checks the per-phase counts in TAGGING_RULES.
+  creator at bootstrap, which also fixes the order in which they speak there. Code checks the
+  per-phase counts in TAGGING_RULES.
+
+Agents speak one at a time. The chair opens screen, debate and plan, moderates after every turn
+in debate and plan, and decides the verdict. See docs/speaking-model.md.
 
 Caps have code defaults and hard ceilings. A pack can change them inside the ceilings with an
 optional `phases:` section in pack.yaml (see PhaseSettings).
 """
 
-from collections import Counter
-from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Literal
@@ -40,8 +42,6 @@ class PhaseId(StrEnum):
 
 
 VerdictLabel = Literal["valid", "conditional", "not_valid"]
-# Most cautious first: ties in the tally go to the earlier label.
-VERDICT_CAUTION_ORDER: tuple[VerdictLabel, ...] = ("not_valid", "conditional", "valid")
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,6 @@ class PhaseSpec:
     steps: tuple[str, ...]  # coarse pattern, in order; the orchestrator implements each step
     builtin_members: tuple[str, ...]  # fixed by code
     tagging: TaggingRule | None  # None: experts cannot be tagged into this phase
-    voters: Literal["none", "experts"]
     writes: tuple[str, ...]  # output files this phase produces
 
 
@@ -74,59 +73,62 @@ PHASES: tuple[PhaseSpec, ...] = (
         steps=("normalize",),
         builtin_members=(CHAIR_ID,),
         tagging=None,
-        voters="none",
         writes=(),
     ),
     PhaseSpec(
         id=PhaseId.SCREEN,
         purpose=(
-            "Cheap gate before the debate. Screeners check the brief against hard constraints "
-            "(raw material properties, mandatory regulation, physical impossibility) and report "
-            "pass or fail with evidence. The critic confirms or rejects every fail. A confirmed "
-            "fail skips the debate and leads straight to a not_valid verdict."
+            "Cheap gate before the debate. The chair opens the phase; the screeners, one after "
+            "another in the given order, check the brief against hard constraints (raw material "
+            "properties, mandatory regulation, physical impossibility) and report pass or fail "
+            "with evidence. The critic then confirms or rejects every fail and may raise issues "
+            "for the debate. A confirmed fail skips the debate and leads straight to a not_valid verdict."
         ),
-        steps=("checks", "critic_confirm"),
-        builtin_members=(CRITIC_ID,),
+        steps=("open", "checks", "critic_review"),
+        builtin_members=(CHAIR_ID, CRITIC_ID),
         tagging=TaggingRule(min=1, max=2),
-        voters="none",
         writes=(),
     ),
     PhaseSpec(
         id=PhaseId.DEBATE,
         purpose=(
-            "Experts judge the idea from their own area: openings, then a few capped rebuttal "
-            "rounds in which the critic reviews every round, then one vote per expert "
-            "(valid / conditional / not_valid). Rounds end early when no blocking issue is open."
+            "Experts judge the idea from their own area, one at a time in the given order: an "
+            "opening, then a few capped passes of rebuttals. After every turn the chair moderates: "
+            "it passes each expert what concerns it, routes questions (experts ask only the chair), "
+            "calls the critic, skips experts that have said enough and ends the phase when no "
+            "blocking issue is open. Experts do not know each other; they know only the chair."
         ),
-        steps=("openings", "rounds", "votes"),
-        builtin_members=(CRITIC_ID,),
+        steps=("open", "openings", "rounds"),
+        builtin_members=(CHAIR_ID, CRITIC_ID),
         tagging=TaggingRule(min=2, max=None),
-        voters="experts",
         writes=(),
     ),
     PhaseSpec(
         id=PhaseId.VERDICT,
         purpose=(
-            "Code tallies the votes into the verdict label; the chair cannot change it. The chair "
-            "writes the reasons, conditions and open questions from the debate record."
+            "The critic gives its final opinion; the chair may ask the debate experts one final "
+            "question, which each answers in order; then the chair decides the label (valid, "
+            "conditional or not_valid) and states every expert's final position with the issues "
+            "and numbers it relies on. There are no votes. After a confirmed screen fail, code "
+            "fixes the label at not_valid and the chair only explains it."
         ),
-        steps=("tally", "explain"),
-        builtin_members=(CHAIR_ID,),
+        steps=("critic_final", "final_question", "final_answer", "decide"),
+        builtin_members=(CHAIR_ID, CRITIC_ID),
         tagging=None,
-        voters="none",
         writes=("verdict.json",),
     ),
     PhaseSpec(
         id=PhaseId.PLAN,
         purpose=(
-            "Skipped when the verdict is not_valid. Each planner drafts its own section (process "
-            "and equipment, raw material, market entry, unit economics, compliance, ...), the "
-            "critic reviews all drafts, planners revise, and the chair assembles the plan."
+            "Skipped when the verdict is not_valid. The chair opens the phase; each planner, in "
+            "the given order, drafts its own section (process and equipment, raw material, market "
+            "entry, unit economics, compliance, ...) with chair moderation after every draft; the "
+            "critic reviews all drafts, planners with open plan issues revise, the critic "
+            "re-reviews the revised sections, and the chair assembles the plan."
         ),
-        steps=("drafts", "critic_review", "revise", "assemble"),
+        steps=("open", "drafts", "critic_review", "revise", "critic_rereview", "assemble"),
         builtin_members=(CHAIR_ID, CRITIC_ID),
         tagging=TaggingRule(min=1, max=None),
-        voters="none",
         writes=("plan.json",),
     ),
 )
@@ -169,44 +171,16 @@ def next_phase(
             return None
 
 
-# --- verdict tally -----------------------------------------------------------------------------
-
-
-class Vote(BaseModel):
-    agent: str
-    label: VerdictLabel
-    blocking_issues: list[str] = Field(
-        default_factory=list, description="Ids of open blocking issues the vote relies on."
-    )
-
-
-def tally_votes(votes: Iterable[Vote]) -> VerdictLabel:
-    """Deterministic verdict from the expert votes.
-
-    1. Any not_valid vote that names at least one blocking issue -> not_valid (a sourced veto).
-    2. Otherwise the most common label wins; a tie goes to the more cautious label.
-    """
-    votes = list(votes)
-    if not votes:
-        raise ValueError("cannot tally zero votes")
-    if any(v.label == "not_valid" and v.blocking_issues for v in votes):
-        return "not_valid"
-    counts = Counter(v.label for v in votes)
-    top = max(counts.values())
-    return next(label for label in VERDICT_CAUTION_ORDER if counts[label] == top)
-
-
 # --- caps (pack.yaml `phases:`) ----------------------------------------------------------------
 
-HARD_MAX_TURNS_PER_PHASE = 80
-HARD_MAX_TURNS_PER_AGENT = 15
+HARD_MAX_TURNS_PER_AGENT = 30
 HARD_MAX_REQUEST_DEPTH = 3
 HARD_MAX_DEBATE_ROUNDS = 5
 HARD_MAX_PLAN_REVISIONS = 2
 
 
-def _turns(default: int) -> Any:
-    return Field(default, ge=1, le=HARD_MAX_TURNS_PER_PHASE, description="Max turns in this phase, all agents.")
+def _turns(default: int, ceiling: int) -> Any:
+    return Field(default, ge=1, le=ceiling, description="Max turns in this phase, all agents (the chair included).")
 
 
 class _Strict(BaseModel):
@@ -214,35 +188,38 @@ class _Strict(BaseModel):
 
 
 class IntakeSettings(_Strict):
-    max_turns: int = _turns(2)
+    max_turns: int = _turns(2, 10)
 
 
 class ScreenSettings(_Strict):
-    max_turns: int = _turns(8)
+    max_turns: int = _turns(8, 20)
+    parallel: bool = Field(False, description="Run the screeners' checks concurrently instead of in order.")
 
 
 class DebateSettings(_Strict):
-    max_rounds: int = Field(3, ge=1, le=HARD_MAX_DEBATE_ROUNDS, description="Rebuttal rounds after the openings.")
-    max_turns: int = _turns(50)
+    max_rounds: int = Field(3, ge=1, le=HARD_MAX_DEBATE_ROUNDS, description="Passes over the debaters (the first is the openings).")
+    max_turns: int = _turns(150, 250)
 
 
 class VerdictSettings(_Strict):
-    max_turns: int = _turns(2)
+    max_turns: int = _turns(12, 20)
 
 
 class PlanSettings(_Strict):
     max_revisions: int = Field(1, ge=0, le=HARD_MAX_PLAN_REVISIONS, description="Revise rounds after critic review.")
-    max_turns: int = _turns(30)
+    max_turns: int = _turns(100, 200)
 
 
 class PhaseSettings(_Strict):
     """Optional `phases:` section of pack.yaml. Everything has a default; ceilings are hard."""
 
     max_turns_per_agent: int = Field(
-        8, ge=1, le=HARD_MAX_TURNS_PER_AGENT, description="Max turns one agent may take in one phase."
+        15, ge=1, le=HARD_MAX_TURNS_PER_AGENT,
+        description="Max turns one agent may take in one phase. The chair is exempt: the phase cap bounds it.",
     )
     max_request_depth: int = Field(
-        2, ge=0, le=HARD_MAX_REQUEST_DEPTH, description="Max length of a chain of agent-to-agent requests."
+        2, ge=1, le=HARD_MAX_REQUEST_DEPTH,
+        description="Max depth of questions to the chair: 1 = no nested question, 2 = one agent answering may ask once.",
     )
     intake: IntakeSettings = Field(default_factory=IntakeSettings)
     screen: ScreenSettings = Field(default_factory=ScreenSettings)

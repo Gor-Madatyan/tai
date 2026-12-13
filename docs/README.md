@@ -1,49 +1,56 @@
 # tai: documentation
 
-tai is a small engine that runs a team of LLM agents over one product idea and writes a verdict (`valid`, `conditional` or `not_valid`) and, unless the idea is `not_valid`, a build plan. The engine is generic. Domain knowledge lives in a *domain pack* ([domain_packs/bentonite/](../domain_packs/bentonite/)) plus the confidential data pack (`data/`, gitignored). Code runs the process as a fixed state machine. LLMs only fill in structured messages, and code checks those messages and folds them into a shared run state.
+tai is a small engine that runs a team of LLM agents over one product idea and writes a verdict (`valid`, `conditional` or `not_valid`) and, unless the idea is `not_valid`, a build plan. The engine is generic. Domain knowledge lives in a *domain pack* ([domain_packs/bentonite/](../domain_packs/bentonite/)) plus the confidential data pack (`data/`, gitignored). Code runs the process as a fixed state machine: the phases, the speaking order, the caps and the checks. Agents speak one at a time. Inside a phase the chair (an LLM) moderates and, at the end of the debate, decides the verdict, and code checks every one of its choices. All LLMs fill in structured messages, which code checks and folds into the run state.
 
-These pages describe the system **as of commit `4db158a` (13.12.2026)**. They explain how the code works and why, and what the existing runs in `outputs/dev/` show about its behaviour. The API reference stays in the root [README](../README.md). Status, the decided next change (a sequential, chair-led speaking model, not yet implemented; its design is in [speaking-model.md](speaking-model.md)) and to-do items stay in [handoff.md](handoff.md).
+These pages describe the system **as of the sequential, chair-led speaking model (branch `speaking-model`, 13.12.2026)**, which has passed the offline tests but has not yet been run against real models. They explain how the code works and why. [current-state.md](current-state.md) still measures the **old** model (runs in `outputs/dev/`) as the baseline. The API reference stays in the root [README](../README.md). Status and to-do items stay in [handoff.md](handoff.md).
 
 ## Reading order
 
 | # | Page | What you get from it |
 |---|------|----------------------|
 | 1 | [architecture.md](architecture.md) | Packages, what depends on what, the main objects, and the end-to-end data flow from pushing a pack to writing `verdict.json` |
-| 2 | [bootstrap.md](bootstrap.md) | How the agent team is designed: pack, `team:` hints, model catalog, the creator call and its validation |
-| 3 | [run-lifecycle.md](run-lifecycle.md) | What the orchestrator does in each phase, step by step: concurrency, `needs` dispatch, caps, failures, the verdict rule and the outputs |
-| 4 | [turn-layer.md](turn-layer.md) | One turn in detail: the prompt an agent sees, the JSON schema it must fill, how a reply is checked, retried and applied, and the number ledger, issues and requests |
-| 5 | [current-state.md](current-state.md) | Measured behaviour from the 12 smoke runs: verdicts, turns, tokens, prompt growth, a prompt broken down by section, and quality observations |
-| 6 | [harness-optimization.md](harness-optimization.md) | Where the cost and quality levers are, ranked, each with evidence and the code to change. Also lists the known gaps between the docs, the config and the code |
-| 7 | [speaking-model.md](speaking-model.md) | The design of the next change, not built yet: sequential turns led by the chair, a message pool per agent, question routing, and the chair's verdict |
+| 2 | [speaking-model.md](speaking-model.md) | The design of a run: who knows what, message pools, the chair's opening and moderation, questions and routing, issues, the chair's verdict, caps, caching, and every default that was chosen |
+| 3 | [bootstrap.md](bootstrap.md) | How the agent team is designed: pack, `team:` hints, model catalog, the creator call (with the speaking order) and its validation |
+| 4 | [run-lifecycle.md](run-lifecycle.md) | What the orchestrator does in each phase, turn by turn: moderation, questions, skipping, caps, failures and the outputs |
+| 5 | [turn-layer.md](turn-layer.md) | One turn in detail: the pool and the turn message, the JSON schema, how a reply is checked, retried and applied, and caching |
+| 6 | [current-state.md](current-state.md) | Measured behaviour of the **old** model from the 12 smoke runs: the baseline for the new model |
+| 7 | [harness-optimization.md](harness-optimization.md) | Cost and quality levers, each with evidence and its status under the new model, and the known gaps between the docs, the config and the code |
 
 Then read the code in the same order the pages follow:
 
-1. [orchestrator/phases.py](../src/tai/orchestrator/phases.py): the phase table, transitions, the tally and the caps (no LLM calls)
+1. [orchestrator/phases.py](../src/tai/orchestrator/phases.py): the phase table, transitions and the caps (no LLM calls)
 2. [bootstrap/](../src/tai/bootstrap/): `roster.py`, then `creator.py`, then `pack.py`
 3. [run/schema.py](../src/tai/run/schema.py): steps and message models
-4. [run/state.py](../src/tai/run/state.py): run state, checking and applying
-5. [run/context.py](../src/tai/run/context.py): what goes into the prompt
+4. [run/state.py](../src/tai/run/state.py): run state, pools and inboxes, checking and applying
+5. [run/context.py](../src/tai/run/context.py): the first message and the turn message
 6. [run/turn.py](../src/tai/run/turn.py): one turn
-7. [run/orchestrator.py](../src/tai/run/orchestrator.py): the phase runners
+7. [run/router.py](../src/tai/run/router.py) and [run/orchestrator.py](../src/tai/run/orchestrator.py): question routing, and the sequential phase runners
 8. [run/outputs.py](../src/tai/run/outputs.py): output files and the bare-number guard
 9. [inference/](../src/tai/inference/) and [api/](../src/tai/api/): the thin edges
 
-[tests/test_orchestrator.py](../tests/test_orchestrator.py) is the quickest way to see a whole run with no network: a fake provider fills every schema with minimal values, and per-test scenario functions edit the reply for a given (phase, step, agent).
+[tests/test_orchestrator.py](../tests/test_orchestrator.py) is the quickest way to see a whole run with no network: a fake provider fills every schema with minimal values, per-test scenario functions edit the reply for a given (phase, step, agent), and a fake decision model routes questions.
 
 ## Glossary
 
 | Term | Meaning |
 |------|---------|
 | **pack** | A flat map of path to text: `pack.yaml`, any reference files, and `data/...` attached at push time. Identified by `pack_id` (SHA-256 of the files). |
-| **roster** | The team the creator model designed for a pack: one `AgentSpec` per agent (model, token budget, reasoning effort, system prompt, phases, sources). |
-| **chair / critic** | Two built-in agents. The chair writes the brief, explains the verdict and assembles the plan; it does not vote. The critic reviews other agents' output; it does not vote either. |
-| **expert** | Any other agent. Experts are tagged into the `screen`, `debate` and `plan` phases. Debate experts vote. |
-| **phase / step** | A phase (`intake`, `screen`, `debate`, `verdict`, `plan`) is a fixed sequence of steps (`openings`, `rounds`, `votes`, ...). A step is run by one or more agents. |
-| **turn** | One agent, one step, one structured reply. Turns are numbered `t001`, `t002`, ... across the run. |
-| **envelope / payload** | Every reply has the same envelope (`summary`, `claims`, `numbers`, `issues_opened`, `issues_resolved`, optionally `needs`) plus at most one step-specific payload (`brief`, `screen_check`, `vote`, `section`, ...). |
+| **roster** | The team the creator model designed for a pack: one `AgentSpec` per agent (model, token budget, reasoning effort, system prompt, phases, primary files), plus the speaking `order` of the experts in each phase. |
+| **chair** | Built-in agent that runs the process and adds no facts: it writes the brief, opens every phase, moderates the debate and the plan after every turn, routes questions, decides the verdict and assembles the plan. |
+| **critic** | Built-in agent that sees every turn and reviews the other agents' work; it gives a final opinion on the verdict but does not decide it. |
+| **expert** | Any other agent. Experts are tagged into the `screen`, `debate` and `plan` phases, speak in the creator's order, and know only the chair. |
+| **phase / step** | A phase (`intake`, `screen`, `debate`, `verdict`, `plan`) is a fixed pattern of steps (`open`, `openings`, `rounds`, `moderate`, `decide`, ...). |
+| **pass** | One round over the debate's experts in order; `debate.max_rounds` caps the number of passes. |
+| **turn** | One agent, one step, one structured reply. Turns are numbered `t001`, `t002`, ... across the run. No two turns run at once (except screen checks with `screen.parallel`). |
+| **pool** | One agent's conversation for the whole run: system prompt, first message (all documents, rules, idea, brief), then one (turn input, applied reply) pair per turn. It only grows, so the prompt cache stays valid. |
+| **inbox** | What an agent is told between two of its turns (chair notes, answers, other agents' turns for the chair and critic); delivered with its next turn. |
+| **opening / moderation** | The chair's turn that starts a phase (one note per member), and its turn after every expert or critic turn (notes, issue assignments, a route for a question, and `next`: continue, call the critic, skip an expert, end the phase). |
+| **question** | What an agent asks the chair (`ask_chair`, `Q1`, ...). The decision model or the chair routes it to the agent best placed to answer; the answer goes back word for word and the asker continues. |
+| **decision model / router** | A model that returns probabilities over fixed options (Perplexity Decider on OpenRouter), used only to route questions. |
+| **envelope / payload** | Experts and the critic reply with the same envelope (`summary`, `claims`, `numbers`, `issues_opened`, `issue_updates`, optionally `ask_chair`) plus at most one step payload (`brief`, `screen_check`, `position`, `section`, ...). The chair's envelope is the summary only; its work is the payload (`phase_opening`, `moderation`, `decision`, ...). |
 | **ledger** | Every number in the run, each with `{value, unit, kind, source}`. A local id `n3` in turn 7 becomes ledger id `t007.n3`. |
-| **issue** | A problem an agent raised (`I1`, `I2`, ...), `blocking` or `minor`, open or resolved. |
-| **request (`needs`)** | A question one agent asks another (`R1`, ...). Code answers it with an extra `answer` turn after the current step. |
-| **cap** | A turn limit per phase or per agent per phase, from `pack.yaml` `phases:` within hard ceilings. |
-| **event** | A note in `state.events` for something skipped or dropped (a capped or failed turn, a dropped request). |
-| **run dir** | `outputs/<...>/<run_id>/` with `state.json`, `roster.json`, `verdict.json` and, when there is a plan, `plan.json`. |
+| **issue** | A problem an agent raised (`I1`, `I2`, ...), `blocking` or `minor`, with status `open`, `answered`, `resolved` or `data_gap`, and the phase it was opened in. |
+| **decision** | The chair's verdict: label, reasons, conditions, open questions and every debate expert's position with the issues and numbers it relies on. There are no votes. |
+| **cap** | A turn limit per phase (all turns, the chair's included) or per agent per phase (the chair is exempt), from `pack.yaml` `phases:` within hard ceilings. |
+| **event** | A note in `state.events` for something skipped (a capped or failed turn, an unanswered question, a phase stopped by its cap). |
+| **run dir** | `outputs/<...>/<run_id>/` with `roster.json`, `verdict.json`, `plan.json` (when there is a plan) and `state.json` (written once, at the end). |

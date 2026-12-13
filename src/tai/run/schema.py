@@ -1,9 +1,11 @@
 """The structured message an agent returns from one turn.
 
-Every turn returns the same envelope (summary, claims, numbers, issues, needs) plus at most one
-step-specific payload, chosen by the step (see STEPS). There is one pydantic model per step,
-built from the envelope and that step's payload, and a strict JSON schema generated from it
-that goes to the model as `ChatRequest.json_schema`.
+Experts and the critic return the same envelope (summary, claims, numbers, issues opened, issue
+updates, and on most steps one question for the chair) plus at most one step-specific payload.
+The chair adds no facts: its envelope is the summary alone (plus `numbers` at intake, for the
+figures the input gives) and its work is in the payload. There is one pydantic model per step
+(and per "may ask" flag), and a strict JSON schema generated from it that goes to the model as
+`ChatRequest.json_schema`.
 
 Numbers: an agent lists every number it states in `numbers`, under a local id (`n1`, `n2`, ...)
 that is unique in its message. Claims and payloads refer to numbers by id: a local id, or the
@@ -20,7 +22,9 @@ from tai.orchestrator.phases import CHAIR_ID, CRITIC_ID, PhaseId, VerdictLabel
 
 NumberKind = Literal["fact", "inference", "assumption", "missing"]
 Severity = Literal["blocking", "minor"]
+IssueStatus = Literal["open", "answered", "resolved", "data_gap"]
 AgentRole = Literal["chair", "critic", "expert"]
+CHAIR_SELF = "chair"  # route target: the chair answers the question itself
 
 
 class _Strict(BaseModel):
@@ -55,32 +59,47 @@ class Claim(_Strict):
     number_ids: list[str] = Field(description="Ids of the numbers this claim relies on (local or ledger ids).")
 
 
-class IssueIn(_Strict):
+class CitedClaim(_Strict):
+    text: str = Field(description="One statement, backed by the issues and numbers it cites.")
+    issue_ids: list[str] = Field(description="Ids of the issues this relies on, e.g. I3. Empty if none.")
+    number_ids: list[str] = Field(description="Ledger ids of the numbers this relies on, e.g. t012.n1. Empty if none.")
+
+
+class _IssueBase(_Strict):
     title: str = Field(description="Short name of the problem.")
     detail: str = Field(description="What is wrong and why it matters.")
     severity: Severity = Field(description="blocking: the idea cannot be judged valid while this stands.")
-    against_agent: str | None = Field(description="Agent id whose output the issue is about, or null.")
 
     @model_validator(mode="before")
     @classmethod
     def fill_title(cls, data: Any) -> Any:
-        # Safety net: a model may still leave `title` out (it used to be missing from the schema
-        # entirely; see strict_json_schema). It only labels the issue, so derive it from the
-        # detail instead of failing the turn.
+        # Safety net: a model may still leave `title` out. It only labels the issue, so derive it
+        # from the detail instead of failing the turn.
         if isinstance(data, dict) and not data.get("title") and isinstance(data.get("detail"), str):
             first = data["detail"].split(". ")[0].strip()
             data = {**data, "title": first if len(first) <= 80 else first[:77] + "..."}
         return data
 
 
-class Resolution(_Strict):
-    issue_id: str = Field(description="Id of an open issue, e.g. I2.")
-    note: str = Field(description="Why it is resolved now.")
+class IssueIn(_IssueBase):
+    """An issue an expert raises. Experts do not know other agents, so they cannot say whose
+    work it concerns; the chair assigns it in its next moderation turn."""
 
 
-class Need(_Strict):
-    agent: str = Field(description="Id of the expert or critic who should answer; not `chair` and not yourself.")
-    question: str = Field(description="One specific question.")
+class CriticIssueIn(_IssueBase):
+    against_agent: str | None = Field(description="Id of the agent whose output the issue is about, or null.")
+
+
+class IssueUpdate(_Strict):
+    issue_id: str = Field(description="Id of an existing issue, e.g. I2.")
+    status: Literal["open", "answered", "resolved", "data_gap"] = Field(
+        description=(
+            "answered: you addressed it with evidence; resolved: the answer is accepted (only the "
+            "critic, or whoever opened the issue); data_gap: it cannot be settled with the data "
+            "available (say which data would settle it); open: reopen an answered issue (critic only)."
+        )
+    )
+    note: str = Field(description="The evidence or the reason, citing number ids where they matter.")
 
 
 # --- step payloads -----------------------------------------------------------------------------
@@ -124,15 +143,97 @@ class Position(_Strict):
     reasoning: str
 
 
-class VoteIn(_Strict):
+class Answer(_Strict):
+    question_id: str = Field(description="Id of the question you answer, e.g. Q1.")
+    text: str = Field(description="The answer. Numbers go in `numbers` and `claims` as usual.")
+
+
+class AgentNote(_Strict):
+    agent: str = Field(description="Id of the agent this note is for.")
+    text: str = Field(
+        description=(
+            "What this agent needs to know, in your words. To an expert, never name another agent "
+            "or say that other agents exist: speak of findings, not of who found them."
+        )
+    )
+    issue_ids: list[str] = Field(description="Issues this note refers to; code inserts them word for word.")
+    number_ids: list[str] = Field(description="Ledger numbers this note refers to; code inserts them word for word.")
+
+
+class Assignment(_Strict):
+    issue_id: str
+    against_agent: str = Field(description="Id of the phase member whose area or output the issue concerns.")
+
+
+class ChairIssueUpdate(_Strict):
+    issue_id: str
+    status: Literal["data_gap"] = Field(description="The chair may only mark an issue as a data gap.")
+    note: str = Field(description="Which data would settle it.")
+
+
+class Route(_Strict):
+    to: str = Field(description="Id of the phase member who should answer the pending question, or `chair` to answer it yourself.")
+    answer: str | None = Field(description="Your answer when `to` is `chair` (procedural or scope questions only); else null.")
+
+
+class Next(_Strict):
+    action: Literal["continue", "call_critic", "skip_agent", "end_phase"] = Field(
+        description=(
+            "continue: the next agent in the order speaks; call_critic: the critic reviews now; "
+            "skip_agent: `agent` has said enough and is skipped for the rest of the phase; "
+            "end_phase: the phase has done its job (only when no blocking issue is open)."
+        )
+    )
+    agent: str | None = Field(description="The agent to skip, for skip_agent; else null.")
+
+
+class PhaseOpening(_Strict):
+    openings: list[AgentNote] = Field(description="Exactly one opening for each member of the phase other than you.")
+
+
+class Moderation(_Strict):
+    notes: list[AgentNote] = Field(description="Notes to the agents that should know about the last turn. Empty if none.")
+    assignments: list[Assignment] = Field(description="Assign issues that concern no agent yet to the agent they concern. Empty if none.")
+    issue_updates: list[ChairIssueUpdate] = Field(description="Issues to mark as data gaps. Empty if none.")
+    route: Route | None = Field(description="Required when a question is waiting for you to route it; else null.")
+    next: Next
+
+
+class FinalOpinion(_Strict):
+    label: VerdictLabel = Field(description="The verdict you recommend.")
+    reasons: list[CitedClaim] = Field(description="Why, each backed by issues or numbers.")
+
+
+class FinalQuestion(_Strict):
+    question: str | None = Field(description="One question for every debate expert before you decide, or null to ask none.")
+
+
+class FinalAnswer(_Strict):
+    text: str = Field(description="Your answer to the chair's final question.")
+    leaning: VerdictLabel = Field(description="Where you stand now, from your area only.")
+
+
+class StancePosition(_Strict):
+    agent: str = Field(description="Id of a debate expert.")
+    stance: VerdictLabel
+    text: str = Field(description="Its final position in a sentence or two.")
+    issue_ids: list[str]
+    number_ids: list[str]
+
+
+class Decision(_Strict):
     label: VerdictLabel
-    blocking_issues: list[str] = Field(description="Ids of open blocking issues your vote relies on.")
-    reason: str
+    reasons: list[CitedClaim] = Field(description="Why the verdict is what it is, each backed by issues or numbers.")
+    conditions: list[CitedClaim] = Field(
+        description="For conditional: concrete conditions the team could meet that would make the idea valid. Else empty."
+    )
+    open_questions: list[str] = Field(description="What is still unknown and how to find out.")
+    positions: list[StancePosition] = Field(description="One for every debate expert listed in the task.")
 
 
 class Explanation(_Strict):
-    reasons: list[Claim] = Field(description="Why the verdict is what it is, each backed by numbers or issues.")
-    conditions: list[Claim] = Field(description="What must hold for the idea to work (for conditional); else empty.")
+    reasons: list[Claim] = Field(description="Why the verdict is what it is, each backed by numbers.")
+    conditions: list[Claim] = Field(description="Empty for not_valid.")
     open_questions: list[str] = Field(description="What is still unknown and how to find out.")
 
 
@@ -150,35 +251,52 @@ class PlanOutline(_Strict):
     open_points: list[str]
 
 
-class Answer(_Strict):
-    request_id: str = Field(description="Id of the request you answer, e.g. R1.")
-    text: str = Field(description="The answer. Numbers go in `numbers` and `claims` as usual.")
-
-
 # --- steps -------------------------------------------------------------------------------------
 
 ANSWER_STEP = "answer"
+MODERATE_STEP = "moderate"
+OPEN_STEP = "open"
+
+# Envelope kinds: "full" (experts and the critic), "chair" (summary only), "chair_numbers"
+# (summary and numbers: intake, where the chair records the figures the input gives).
+Envelope = Literal["full", "chair", "chair_numbers"]
 
 
 @dataclass(frozen=True)
 class StepSpec:
-    phase: PhaseId | None  # None: valid in any phase (answer)
+    phase: PhaseId | None  # None: valid in any phase (answer, moderate, open)
     step: str
     role: AgentRole
     task: str  # what the agent must do in this turn; goes into the user message
     payload_key: str | None = None
-    payload: type[BaseModel] | None = None
-    needs: bool = True  # whether the agent may ask other agents questions in this step
+    payload: Any = None  # a model class, or a list[...] of one
+    envelope: Envelope = "full"
 
 
-STEPS: tuple[StepSpec, ...] = (
+_STEPS: list[StepSpec] = [
     StepSpec(
         PhaseId.INTAKE, "normalize", "chair",
         "Turn the idea into a structured English brief. Translate faithfully; do not judge the idea "
         "and add no facts of your own. Every figure the input gives goes into `numbers` with kind "
         "`fact` and source `input`. List contradictions inside the input and the gaps that matter "
-        "for judging it. `claims` may stay empty.",
-        "brief", Brief, needs=False,
+        "for judging it.",
+        "brief", Brief, envelope="chair_numbers",
+    ),
+    StepSpec(
+        None, OPEN_STEP, "chair",
+        "Open this phase. Write one opening for each member listed below: what this phase needs "
+        "from them, and what from the record so far concerns their area (cite issue and number "
+        "ids; code inserts them word for word). Openings may differ per agent; do not steer an "
+        "expert toward a conclusion. To an expert, never name another agent.",
+        "phase_opening", PhaseOpening, envelope="chair",
+    ),
+    StepSpec(
+        None, MODERATE_STEP, "chair",
+        "Moderate after the turn(s) shown below. (1) Write a note to each agent that should know about "
+        "them, citing issue and number ids; leave out agents it does not concern. (2) Assign every "
+        "issue that concerns no agent yet. (3) If a question is waiting for you to route, set "
+        "`route`. (4) Choose `next`. Add no facts of your own.",
+        "moderation", Moderation, envelope="chair",
     ),
     StepSpec(
         PhaseId.SCREEN, "checks", "expert",
@@ -188,45 +306,68 @@ STEPS: tuple[StepSpec, ...] = (
         "screen_check", ScreenCheck,
     ),
     StepSpec(
-        PhaseId.SCREEN, "critic_confirm", "critic",
-        "Review every screener that reported `fail` (see the earlier turns). Confirm a fail only if "
-        "the cited evidence really shows the constraint cannot be met; reject it if it rests on "
-        "missing data, a misread document or an assumption. Give one entry per failing screener.",
-        "fail_reviews", None, needs=False,  # payload is list[FailReview]; set below
+        PhaseId.SCREEN, "critic_review", "critic",
+        "Review the screen checks shown below. For every screener that reported `fail` give one entry in "
+        "`fail_reviews`: confirm it only if the cited evidence really shows the constraint cannot "
+        "be met; reject it if it rests on missing data, a misread document or an assumption. "
+        "`fail_reviews` stays empty if nobody failed. Open issues for the debate where a check "
+        "that passed looks weak, naming the agent.",
+        "fail_reviews", list[FailReview],
     ),
     StepSpec(
         PhaseId.DEBATE, "openings", "expert",
-        "Give your opening assessment of the idea from your area. Open an issue for every problem "
-        "that could make the idea not valid (blocking) or weaker (minor).",
+        "Give your opening assessment of the idea from your area only. Open an issue for every "
+        "problem that could make the idea not valid (blocking) or weaker (minor).",
         "position", Position,
-    ),
-    StepSpec(
-        PhaseId.DEBATE, "openings", "critic",
-        "Review the experts' openings. Open an issue for each weak assumption, unsourced or "
-        "mislabelled number, contradiction between agents, or unsupported conclusion, naming the agent.",
     ),
     StepSpec(
         PhaseId.DEBATE, "rounds", "expert",
-        "Respond to the open issues that concern your area or your output: resolve them with "
-        "evidence, or explain why they stand. Update your position.",
+        "Respond to what the chair passed on to you: address the issues that concern your area "
+        "with evidence (mark them `answered`, or `data_gap` if the data cannot settle them), raise "
+        "new ones if needed, and update your position.",
         "position", Position,
     ),
     StepSpec(
-        PhaseId.DEBATE, "rounds", "critic",
-        "Review this round. Resolve issues that were answered with evidence; open new ones where needed.",
+        PhaseId.DEBATE, "review", "critic",
+        "Review the turns shown below. Open an issue for each weak assumption, unsourced or mislabelled "
+        "number, contradiction between agents or unsupported conclusion, naming the agent. Mark "
+        "issues `resolved` when the answer holds, reopen (`open`) answered ones that do not.",
     ),
     StepSpec(
-        PhaseId.DEBATE, "votes", "expert",
-        "Vote valid, conditional or not_valid from your area. A not_valid vote must name the open "
-        "blocking issues it relies on.",
-        "vote", VoteIn, needs=False,
+        PhaseId.VERDICT, "critic_final", "critic",
+        "The debate is over. Update the issue statuses one last time (resolve what was answered "
+        "with evidence, reopen what was not, mark data gaps), then give your final opinion: the "
+        "label you recommend and why, citing issues and numbers.",
+        "final_opinion", FinalOpinion,
+    ),
+    StepSpec(
+        PhaseId.VERDICT, "final_question", "chair",
+        "Before you decide, you may ask every debate expert one final question (the same question "
+        "for all), for example to make each state where it stands on a contested issue. Set it to "
+        "null if the record is already clear.",
+        "final_question", FinalQuestion, envelope="chair",
+    ),
+    StepSpec(
+        PhaseId.VERDICT, "final_answer", "expert",
+        "Answer the chair's final question from your area, and say where you stand now.",
+        "final_answer", FinalAnswer,
+    ),
+    StepSpec(
+        PhaseId.VERDICT, "decide", "chair",
+        "Decide the verdict from the record. `valid`: no blocking issue stands. `conditional`: the "
+        "idea works only if concrete conditions are met that the team could realistically meet "
+        "(state each one, citing issues and numbers); missing data alone is a data gap and an open "
+        "question, not a condition. `not_valid`: a blocking issue stands that cannot be fixed. "
+        "State every debate expert's final position with the issues and numbers it relies on. "
+        "Use only ledger numbers and existing issue ids; add no facts of your own.",
+        "decision", Decision, envelope="chair",
     ),
     StepSpec(
         PhaseId.VERDICT, "explain", "chair",
-        "Code has computed the verdict from the votes (given below); you cannot change it. Explain "
-        "it from the record: reasons, conditions (for conditional) and open questions. Use only "
-        "numbers already in the ledger, by their ids; add no facts of your own.",
-        "explanation", Explanation, needs=False,
+        "The screen found a hard constraint that cannot be met and the critic confirmed it, so code "
+        "has fixed the verdict at `not_valid` (given below); you cannot change it. Explain it from "
+        "the record: reasons and open questions. Use only ledger numbers, by their ids.",
+        "explanation", Explanation, envelope="chair",
     ),
     StepSpec(
         PhaseId.PLAN, "drafts", "expert",
@@ -235,26 +376,31 @@ STEPS: tuple[StepSpec, ...] = (
     ),
     StepSpec(
         PhaseId.PLAN, "critic_review", "critic",
-        "Review every plan section. Open an issue for each gap, unsourced number or contradiction "
-        "between sections, naming the agent.", needs=False,
+        "Review every plan section shown below. Open an issue for each gap, unsourced number or "
+        "contradiction between sections, naming the agent.",
     ),
     StepSpec(
         PhaseId.PLAN, "revise", "expert",
-        "Revise your section to address the open issues against it, and resolve those you fixed.",
+        "Revise your section to address the open issues about it; mark the ones you fixed `answered`.",
         "section", Section,
+    ),
+    StepSpec(
+        PhaseId.PLAN, "critic_rereview", "critic",
+        "Re-review the revised sections shown below. Resolve the issues they fixed; reopen the ones they did not.",
     ),
     StepSpec(
         PhaseId.PLAN, "assemble", "chair",
         "Assemble the plan from the experts' sections: order them, write the summary and the "
         "milestones. Add no facts of your own; use ledger number ids.",
-        "plan", PlanOutline, needs=False,
+        "plan", PlanOutline, envelope="chair",
     ),
     StepSpec(
         None, ANSWER_STEP, "expert",
-        "Another agent asked you the question below. Answer it from your area, with sourced numbers.",
-        "answer", Answer, needs=False,
+        "The chair forwarded you the question below. Answer it from your area, with sourced numbers.",
+        "answer", Answer,
     ),
-)
+]
+STEPS: tuple[StepSpec, ...] = tuple(_STEPS)
 
 
 def agent_role(agent_id: str) -> AgentRole:
@@ -265,34 +411,40 @@ def step_spec(phase: PhaseId, step: str, agent_id: str) -> StepSpec:
     role = agent_role(agent_id)
     for s in STEPS:
         if s.step == step and (s.phase is None or s.phase == phase):
-            if s.role == role or (s.step == ANSWER_STEP and role != "chair"):
+            if s.role == role or (s.step == ANSWER_STEP and role == "critic"):
                 return s
     raise KeyError(f"no step {phase}/{step} for a {role} ({agent_id})")
 
 
 # --- per-step message models and JSON schemas --------------------------------------------------
 
-_ENVELOPE: dict[str, Any] = {
-    "summary": (str, Field(description="Your contribution in two to four sentences.")),
-    "claims": (list[Claim], Field(description="Your statements, each with the numbers it relies on.")),
-    "numbers": (list[NumberIn], Field(description="Every number you state, labelled. Empty if none.")),
-    "issues_opened": (list[IssueIn], Field(description="New problems you raise. Empty if none.")),
-    "issues_resolved": (list[Resolution], Field(description="Open issues you can close with evidence. Empty if none.")),
-}
-_NEEDS = (list[Need], Field(description="Questions for other agents, only if you cannot do your task without the answer. Empty if none."))
-_PAYLOAD_OVERRIDES: dict[str, Any] = {"fail_reviews": list[FailReview]}
-_models: dict[tuple[str, str, str], type[BaseModel]] = {}
+_SUMMARY = (str, Field(description="Your contribution in two to four sentences."))
+_NUMBERS = (list[NumberIn], Field(description="Every number you state, labelled. Empty if none."))
+_ASK = (
+    str | None,
+    Field(description="One question for the chair, only if you cannot do your task well without the answer; else null."),
+)
+_models: dict[tuple[str, str, str, bool], type[BaseModel]] = {}
 
 
-def message_model(spec: StepSpec) -> type[BaseModel]:
-    key = (str(spec.phase), spec.step, spec.role)
+def message_model(spec: StepSpec, *, ask: bool = False) -> type[BaseModel]:
+    """The reply model for a step. `ask` adds `ask_chair` (experts and the critic only)."""
+    ask = ask and spec.envelope == "full"
+    key = (str(spec.phase), spec.step, spec.role, ask)
     if key not in _models:
-        fields = dict(_ENVELOPE)
-        if spec.needs:
-            fields["needs"] = _NEEDS
+        fields: dict[str, Any] = {"summary": _SUMMARY}
+        if spec.envelope in ("full", "chair_numbers"):
+            fields["numbers"] = _NUMBERS
+        if spec.envelope == "full":
+            issue_model = CriticIssueIn if spec.role == "critic" else IssueIn
+            fields["claims"] = (list[Claim], Field(description="Your statements, each with the numbers it relies on."))
+            fields["issues_opened"] = (list[issue_model], Field(description="New problems you raise. Empty if none."))
+            fields["issue_updates"] = (list[IssueUpdate], Field(description="Status changes to existing issues. Empty if none."))
+            if ask:
+                fields["ask_chair"] = _ASK
         if spec.payload_key:
-            fields[spec.payload_key] = (_PAYLOAD_OVERRIDES.get(spec.payload_key, spec.payload), ...)
-        name = "Turn_" + "_".join(k for k in key if k != "None")
+            fields[spec.payload_key] = (spec.payload, ...)
+        name = "Turn_" + "_".join(str(k) for k in key[:3] if k != "None") + ("_ask" if ask else "")
         _models[key] = create_model(name, __config__=ConfigDict(extra="forbid"), **fields)
     return _models[key]
 

@@ -1,6 +1,6 @@
 # The speaking model: sequential and led by the chair
 
-Status: **design, not built yet** (13.12.2026). This page turns the decisions in [handoff.md](handoff.md) into a design concrete enough to code from. Until the code lands, [run-lifecycle.md](run-lifecycle.md) and [turn-layer.md](turn-layer.md) describe the old model (concurrent steps, `needs`, votes), which is what the code still does. When the code lands, this page is updated to what was built.
+Status: **built** (13.12.2026), offline tests only; not yet run against real models (see [handoff.md](handoff.md)). This page holds the design and the reasons for it, from the decisions in the handoff. [run-lifecycle.md](run-lifecycle.md) and [turn-layer.md](turn-layer.md) describe the code that implements it. Where the build differs from the first draft of this page, the page has been updated, and the section [Changed while building](#changed-while-building) lists the changes.
 
 Decisions 1–24 and defaults D1–D5 are in the handoff. The defaults D6–D18 below were filled in while writing this page; they are listed together under [Defaults added by this page](#defaults-added-by-this-page) so the user can object to any of them.
 
@@ -71,7 +71,7 @@ An agent's pool is a list of chat messages, kept in memory for the whole run.
 <summary, claims with number ids, new issues, payload: a compact rendering, not raw JSON>
 ```
 
-Code fills `Issues the chair cited` and `Numbers the chair cited` from the ids in the chair's note, word for word from the state: id, label, value, unit, kind and source. The chair writes only the note text and the ids, so it cannot alter a number or drop its source. Sections with nothing in them are left out.
+Code fills `Issues the chair cited` and `Numbers the chair cited` from the ids in the chair's note, word for word from the state: id, label, value, unit, kind and source. The chair writes only the note text and the ids, so it cannot alter a number or drop its source. Sections with nothing in them are left out. The header's phase line is the phase's purpose for the chair and the critic. Experts get a short phase text instead, because the purposes name the other agents.
 
 ## Flow per phase
 
@@ -103,8 +103,9 @@ verdict: D1 path:  chair explain (the label is forced to not_valid by code)
 
 plan:    (skipped when the label is not_valid)
          chair open
-         -> planners draft in creator order, each turn followed by chair moderation (questions as in debate)
-         -> critic review of all drafts
+         -> planners draft in creator order, each turn followed by chair moderation (questions as in debate;
+            the critic cannot be called while drafting, because its review comes next)
+         -> critic review of all drafts -> chair moderation (assigns the critic's issues)
          -> revise: only planners with open plan-phase issues against them, in order, with moderation
          -> critic re-review of the revised sections
          -> chair assemble
@@ -154,7 +155,7 @@ Checks (code rejects the reply and the chair retries):
 
 - An expert or critic turn may set `ask_chair: str | null`, one question per turn. It replaces `needs` and the `Need` model.
 - **One question per agent per pass (D10).** The asker's continuation turn has no `ask_chair`, so a question cannot loop.
-- **Routing.** If the decision model is configured, code asks it first. The options are the phase members other than the asker and agents with no turns left, plus `chair` (the chair answers itself). If the top probability is at least the threshold, code routes there and tells the chair in its next moderation turn. Otherwise, or if the decision model fails or refuses, the chair's moderation turn sets `route`. Either way code checks the target.
+- **Routing.** If the decision model is configured, code asks it first. The options are the phase members other than: the asker; agents waiting for an answer higher up the same question chain; and agents with no turns left. `chair` (the chair answers itself) is added as an option. If the model picks an agent with a top probability of at least the threshold, code routes there and tells the chair in its next moderation turn. If it picks `chair`, or is below the threshold, or fails or refuses, the chair's moderation turn sets `route`, and the model's note is shown to the chair. Either way code checks the target.
 - **The answer** is an `answer` turn by the target. Its text goes to the asker word for word, as a message from the chair (D3). If the target fails or is out of turns, the asker is told that no answer is available, and why.
 - **Nesting.** The target may itself ask the chair once (depth 2, the default `max_request_depth`). At the cap, its schema has no `ask_chair`.
 - **The log.** Every question is logged in `state.questions`: id, asker, target, depth, the candidates and probabilities if the decision model was asked, who chose (`decider`, `chair` or `fallback`), the answer turn, and status.
@@ -172,13 +173,13 @@ Checks (code rejects the reply and the chair retries):
 
 | Status | Meaning | Who may set it |
 |---|---|---|
-| `open` | raised, not yet addressed | set when an issue is opened; the critic may set it again on an `answered` issue (reopen) |
+| `open` | raised, not yet addressed | set when an issue is opened; the critic may set it again on an `answered` or `data_gap` issue (reopen) |
 | `answered` | addressed with evidence, not yet accepted | any expert |
 | `resolved` | the answer is accepted | the critic, or the agent that opened the issue |
 | `data_gap` | cannot be settled with the data in the pack | any agent, the chair included, with a note on what data would settle it |
 
-- **Updates.** `issues_resolved` becomes `issue_updates: [{issue_id, status, note}]`. Code checks the "who may set it" column (D9). Each issue records the `phase` it was opened in.
-- **Assignment.** Experts cannot set `against_agent` (they know no other agents). The critic may set it, and the chair assigns it in moderation.
+- **Updates.** `issues_resolved` becomes `issue_updates: [{issue_id, status, note}]`. Code checks the "who may set it" column (D9). An expert cannot change an issue that is already `resolved`, and the critic does not set `answered`. Each issue records the `phase` it was opened in.
+- **Assignment.** Experts cannot set `against_agent` (they know no other agents). The critic may set it, and the chair assigns it in moderation. The moderation prompt lists the unassigned issues opened since the chair's last turn, so an issue about the idea in general is not repeated in every moderation turn.
 - **Blocking.** Only blocking issues with status `open` block `end_phase`. Issues with status `data_gap` or still `open` that the chair's decision does not mention are added to `verdict.json` by code.
 
 ## The verdict
@@ -248,15 +249,25 @@ Phase caps count every turn, the chair's included. The chair moderates after eve
 
 ## Persistence and the API
 
-- **No resume.** The run state lives in memory. `state.json` is written once, at the end of the run or when it fails. It holds the turns, issues, ledger, questions, routing log and the pools, without each pool's first message (D4). The documents are identified by `pack_id`.
+- **No resume.** The run state lives in memory. `state.json` is written once, at the end of the run or when it fails. It holds the turns, issues, ledger, questions, routing log and the pools. A pool is stored without its system prompt and first message (D4): `roster.json` has the system prompt, the documents are identified by `pack_id`, and `Pool.with_brief` records whether the first message included the brief, so code can rebuild it.
 - **`GET /runs/{id}`** reads the live `RunState` from an in-memory registry on `app.state` while the run is going, and falls back to `state.json` once the run has finished.
-- **Outputs.** `verdict.json` gains `method`, `positions`, `critic_final_opinion` and the added open and `data_gap` issues. The bare-number guard is unchanged.
+- **Outputs.** `verdict.json` gains `method`, `positions`, `critic_final_opinion`, `final_question`, `issues` (every issue with its phase, status and last note) and the added open and `data_gap` issues. The bare-number guard is unchanged.
 
 ## Risks to watch in the first runs
 
 - **Chair cost.** The chair's pool grows the fastest, because it receives every turn. If the creator puts the chair on Haiku (the catalog's "Moderator" mapping), its prompt will pass 100K tokens in the debate, where Haiku has a price surcharge. Caching offsets most of it. Measure.
 - **Turn count and wall time.** The handoff estimates about 70–80 sequential turns and 10–15 minutes per run. The moderation turns are short, but each one re-reads a long pool. Measure.
 - **Free models.** The decision model's `:free` endpoint may be rate limited; a failure only means the chair routes. A free endpoint's provider may also keep prompts. The dev and smoke catalogs already send the data to `:free` models, so this adds no new exposure.
+
+## Changed while building
+
+These details were settled in code and differ from, or add to, the first draft of this page:
+
+- In the plan phase the chair also moderates after the critic's review, so it can assign the critic's issues before the revise step. The critic cannot be called mid-draft.
+- If the decision model picks `chair`, the chair routes the question; code never routes to the chair by itself.
+- `max_request_depth` now has a minimum of 1 (top-level questions are always allowed).
+- A pool is stored without its system prompt as well as without its first message.
+- A rejected `end_phase` is sent back to the chair with the reason. During a question chain `next` is not checked at all, because it is ignored.
 
 ## Defaults added by this page
 

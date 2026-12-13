@@ -22,17 +22,21 @@ MAX_TOKENS_FLOOR_BY_EFFORT = {"low": 1_000, "medium": 2_000, "high": 4_000}
 # Built into every team, whatever the pack says. A pack may list `chair` or `critic` itself to
 # reword the description; it cannot remove them. Their phases are fixed in code (orchestrator.phases).
 CHAIR_DESCRIPTION = (
-    "Chair. Neutral; does not vote and adds no facts of its own. Turns the raw idea (a full "
-    "profile or a short note, any language) into a structured English brief, writes the reasons "
-    "for the verdict that code computed from the expert votes, and assembles the plan from the "
-    "experts' sections, keeping every number's value, unit, kind and source."
+    "Chair and moderator. Neutral; adds no facts of its own. Turns the raw idea (a full profile "
+    "or a short note, any language) into a structured English brief; opens every phase with a "
+    "note for each member; after every turn passes each agent what concerns it, assigns issues, "
+    "routes the questions agents ask it, and decides who speaks next and when a phase has done its "
+    "job; decides the verdict from the record and states each expert's final position; assembles "
+    "the plan from the experts' sections, keeping every number's value, unit, kind and source."
 )
 CRITIC_DESCRIPTION = (
-    "Critical reviewer. Does not judge the idea directly; reviews the other agents' outputs. "
-    "Finds weak or unstated assumptions, missing data, unsourced or mislabelled numbers "
+    "Critical reviewer. Does not judge the idea directly; sees every other agent's turn and reviews "
+    "them. Finds weak or unstated assumptions, missing data, unsourced or mislabelled numbers "
     "(fact vs inference vs assumption vs missing), contradictions between agents, and "
-    "conclusions the evidence does not support. Names which agent each problem comes from."
+    "conclusions the evidence does not support. Names which agent each problem comes from, and "
+    "gives a final opinion on the verdict at the end of the debate."
 )
+MIN_BUILTIN_CONTEXT_TOKENS = 128_000  # the chair and the critic read every turn of the run
 
 
 class RequiredRole(BaseModel):
@@ -52,8 +56,9 @@ class RequiredRole(BaseModel):
     sources: list[str] | None = Field(
         None,
         description=(
-            "Pack files this agent gets in every turn: exact paths, or directory prefixes ending "
-            "in `/`. Each must match at least one pack file. Omit for none (besides shared_sources)."
+            "This agent's primary files (its own area): exact paths, or directory prefixes ending "
+            "in `/`. Each must match at least one pack file. Every agent gets every document; these "
+            "are named to it as its own. Omit for none (besides shared_sources)."
         ),
     )
 
@@ -89,7 +94,7 @@ class TeamHints(BaseModel):
     instructions: str = Field("", description="Free-text guidance passed to the agent creator.")
     shared_sources: list[str] = Field(
         default_factory=list,
-        description="Pack files every agent gets in every turn (same syntax as required_roles[].sources).",
+        description="Primary files of every agent (same syntax as required_roles[].sources).",
     )
 
     @model_validator(mode="after")
@@ -153,7 +158,8 @@ class AgentSpec(BaseModel):
     system_prompt: str
     # Phases this agent takes part in. The creator tags experts; code sets chair and critic.
     phases: list[PhaseId] = Field(default_factory=list)
-    # Pack files this agent's turns include (resolved paths). Set by code from the pack, not the creator.
+    # This agent's primary files (resolved paths), named in its first message. Every agent gets
+    # every document; these are its own area. Set by code from the pack, not the creator.
     sources: list[str] = Field(default_factory=list)
 
 
@@ -163,6 +169,9 @@ class Roster(BaseModel):
     creator_model: str
     team_rationale: str
     agents: list[AgentSpec]
+    # Speaking order of the experts in each taggable phase, set by the creator. Empty (old
+    # rosters): roster order.
+    order: dict[PhaseId, list[str]] = Field(default_factory=dict)
 
     def members(self, phase: PhaseId) -> list[AgentSpec]:
         """Agents taking part in `phase`, in roster order."""

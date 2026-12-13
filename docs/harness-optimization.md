@@ -1,25 +1,25 @@
 # Harness optimization: levers and known gaps
 
-This page lists where the harness can be made cheaper, faster or better at judging, with the evidence for each lever and the code that would change. None of it is implemented. Effects marked *estimate* are inferences from the measurements in [current-state.md](current-state.md), not results.
+This page lists where the harness can be made cheaper, faster or better at judging, with the evidence for each lever and the code that would change. It was written against the **old** speaking model (concurrent steps, votes, one shared transcript; commit `4db158a`), and the "Now:" paragraphs describe that code. The sequential, chair-led model ([speaking-model.md](speaking-model.md)) has since done or made obsolete several levers. The status column below says which. Effects marked *estimate* are inferences from the measurements in [current-state.md](current-state.md), not results.
 
-Ground rules that every change must keep (see CLAUDE.md): OpenRouter only, no bare numbers in outputs, code decides the verdict label, no hand-editing `outputs/`, and `data/` stays private.
+Ground rules that every change must keep (see CLAUDE.md): OpenRouter only, no bare numbers in outputs, no hand-editing `outputs/`, and `data/` stays private. The former rule "code decides the verdict label" is replaced: the chair decides it, and code checks the decision and still forces `not_valid` after a confirmed screen fail.
 
 ## Summary
 
-| # | Lever | Evidence | Effect | Effort | Main risk |
-|---|-------|----------|--------|--------|-----------|
-| 1 | [Window the earlier turns](#1-window-the-earlier-turns) | Earlier turns are 60–73% of a late prompt | Large cost and latency cut | S–M | Agents lose cross-turn detail |
-| 2 | [Per-step views](#2-per-step-views-of-the-state) | The chair and voters get the whole transcript | Medium cost cut, sharper prompts | M | More code paths to test |
-| 3 | [Cache-friendly prompt order](#3-cache-friendly-prompt-order) | Per-turn text sits at the top of the user message | Input cost cut on models with prefix caching | S | Small; needs measurement |
-| 4 | [Trim documents and ledger](#4-trim-documents-and-the-ledger) | Documents 17–20% and ledger ~10% of a prompt; one CSV is ~44K characters | Medium cost cut | S–M | Grounding gets weaker |
-| 5 | [Targeted rounds and a progress-based stop](#5-targeted-debate-rounds-and-a-better-stop-rule) | 3 rounds in every run; every expert speaks every round | ~10 fewer turns per run (estimate) | S | Fewer chances to respond |
-| 6 | [Split "blocking" from "data gap"](#6-separate-defects-from-data-gaps) | 9 of 12 runs `conditional`, 10–16 blocking issues still open | Verdicts that separate ideas | M (needs a human call) | Changes the meaning of the tally |
-| 7 | [Allow labelled assumptions](#7-allow-labelled-assumptions-for-economics) | 1 assumption in 12 runs; economics mostly `missing` | Usable scenario economics | S | Invented-looking figures |
-| 8 | [Give the critic structure and a second pass](#8-critic-structure-and-re-review) | The critic opens the most issues but has no payload; no review after `revise` | Better plans | S–M | One more turn |
-| 9 | [Robustness and ops](#9-robustness-and-operations) | No rate limiting, no model fallback, no resume | Safer paid runs | S each | Little |
-| 10 | [A measurement loop](#10-measure-before-and-after) | Comparisons are done by hand today | Every change becomes checkable | S | None |
+| # | Lever | Evidence | Effect | Effort | Main risk | Status (speaking model) |
+|---|-------|----------|--------|--------|-----------|---|
+| 1 | [Window the earlier turns](#1-window-the-earlier-turns) | Earlier turns are 60–73% of a late prompt | Large cost and latency cut | S–M | Agents lose cross-turn detail | **Obsolete.** There is no shared transcript; experts see only their own turns and the chair's notes |
+| 2 | [Per-step views](#2-per-step-views-of-the-state) | The chair and voters get the whole transcript | Medium cost cut, sharper prompts | M | More code paths to test | **Done** in another form: per-agent pools and inboxes |
+| 3 | [Cache-friendly prompt order](#3-cache-friendly-prompt-order) | Per-turn text sits at the top of the user message | Input cost cut on models with prefix caching | S | Small; needs measurement | **Done.** Append-only pools, documents first, sticky `session_id`, Anthropic `cache_control`. Not yet measured |
+| 4 | [Trim documents and ledger](#4-trim-documents-and-the-ledger) | Documents 17–20% and ledger ~10% of a prompt; one CSV is ~44K characters | Medium cost cut | S–M | Grounding gets weaker | Open. Every agent now gets all documents once (cached), and no ledger dump |
+| 5 | [Targeted rounds and a progress-based stop](#5-targeted-debate-rounds-and-a-better-stop-rule) | 3 rounds in every run; every expert speaks every round | ~10 fewer turns per run (estimate) | S | Fewer chances to respond | **Done.** The chair skips experts and ends the phase |
+| 6 | [Split "blocking" from "data gap"](#6-separate-defects-from-data-gaps) | 9 of 12 runs `conditional`, 10–16 blocking issues still open | Verdicts that separate ideas | M (needs a human call) | Changes the meaning of the verdict | Partly done: the `data_gap` status exists and the `decide` task says missing data is not a condition. To be checked in the first runs |
+| 7 | [Allow labelled assumptions](#7-allow-labelled-assumptions-for-economics) | 1 assumption in 12 runs; economics mostly `missing` | Usable scenario economics | S | Invented-looking figures | Open |
+| 8 | [Give the critic structure and a second pass](#8-critic-structure-and-re-review) | The critic opens the most issues but has no payload; no review after `revise` | Better plans | S–M | One more turn | **Done.** The plan has a critic re-review; the critic gives a final opinion; `revise` reacts to plan-phase issues only |
+| 9 | [Robustness and ops](#9-robustness-and-operations) | No rate limiting, no model fallback, no resume | Safer paid runs | S each | Little | Open (resume is now out of scope: the state is in memory) |
+| 10 | [A measurement loop](#10-measure-before-and-after) | Comparisons are done by hand today | Every change becomes checkable | S | None | Open; `scripts/run_idea.py` now prints cached tokens and routing |
 
-Recommended order: start with 10, so each change can be measured. Then 3 and 1, which are cheap and give the largest savings. Then 5 and 6, once the meaning of `conditional` has been agreed. Measure quality on the **dev** profile, not smoke: the free smoke model may itself be the cause of the weak separation.
+Recommended order for what is still open: 10 first, so each change can be measured, then 6 (check the verdict spread in the first runs), then 4 and 7. Measure quality on the **dev** profile, not smoke: the free smoke model may itself be the cause of the weak separation.
 
 ---
 
@@ -149,10 +149,10 @@ These are not bugs in the run path, but they mislead a reader, or the creator mo
 
 | # | Where | What it says | What the code does |
 |---|-------|--------------|--------------------|
-| 1 | [model_catalog.yaml](../config/model_catalog.yaml) `rules` | "never send the full pack to every agent; roles pull docs via tools" | Agents have no tools. Code injects the documents from each agent's `sources` into every turn. |
+| 1 | [model_catalog.yaml](../config/model_catalog.yaml) `rules` | ~~"never send the full pack to every agent; roles pull docs via tools"~~ | **Fixed:** the rule now says every agent gets all documents once and no agent has tools. |
 | 2 | same | "code fallback: unknown id or rule violation -> use default_mapping; model call failure -> next model in fallback chain" | An unknown model id fails roster validation and the creator retries. A failed call is retried on the same model, then the turn is skipped. `default_mapping` and `fallback_chain` are text for the creator only. |
 | 3 | same | `critic_family_must_differ`, `strong_calls_budget` | Not enforced. Only `models:` (allowlist) and `max_agents_per_model` are checked in `validate_roster`. |
-| 4 | root [README](../README.md#configuration) | "Code reads only the ids under `models:`" | Code also reads `max_agents_per_model` ([config.py](../src/tai/bootstrap/config.py)). |
+| 4 | root [README](../README.md#configuration) | ~~"Code reads only the ids under `models:`"~~ | **Fixed:** the README now names `context_tokens` and `max_agents_per_model` as well. |
 | 5 | [pyproject.toml](../pyproject.toml) | Dependencies: fastapi, httpx, pyyaml, uvicorn | `pydantic` is imported directly everywhere but comes in only through fastapi. `description` is still the uv placeholder. |
 | 6 | previous handoff (`0ff5c39:docs/handoff.md`) | "the largest single prompt was 86K tokens" | The 12 runs now in `outputs/dev/` peak at ~70K. The 86K figure came from earlier runs. |
-| 7 | `outputs/dev/2026121308{46,48}*` | | Runs from an older state schema. `GET /runs/{id}` would report them as `running` forever. |
+| 7 | `outputs/dev/*` | | Every run there predates the speaking model, and 13 of the 15 dirs no longer load as a `RunState` (no issue `phase`, `verdict_method: tally`). `GET /runs/{id}` answers `409` for them. Two early partial runs (`20261213-0846*`) still load, but would show as `running`. They are kept only as the baseline for [current-state.md](current-state.md). |

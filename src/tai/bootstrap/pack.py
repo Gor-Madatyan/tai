@@ -2,7 +2,8 @@
 
 `build_pack` is what a pack push does (the API route and the CLI scripts share it): parse the
 `team:` and `phases:` sections, check that every source pattern matches a file, run the agent
-creator, then attach each agent's resolved source files to its spec.
+creator, then attach each agent's resolved primary files to its spec. Every agent gets every
+document in its first message (see tai.run.context); `sources` names its own area.
 """
 
 import hashlib
@@ -14,7 +15,7 @@ from tai.bootstrap.config import BootstrapConfig
 from tai.bootstrap.creator import create_roster
 from tai.bootstrap.roster import Roster, TeamHints, parse_team_hints
 from tai.inference import InferenceProvider
-from tai.orchestrator.phases import BUILTIN_IDS, PhaseSettings, parse_phase_settings
+from tai.orchestrator.phases import BUILTIN_IDS, BUILTIN_PHASES, PhaseSettings, parse_phase_settings
 
 PACK_ENTRY = "pack.yaml"
 
@@ -65,10 +66,7 @@ def parse_pack(files: dict[str, str]) -> tuple[TeamHints, PhaseSettings]:
 
 
 def attach_sources(roster: Roster, files: dict[str, str], team: TeamHints) -> Roster:
-    """Set every agent's `sources`: shared_sources plus its own role's sources.
-
-    The critic has no sources of its own; the turn layer gives it the sources of the agents
-    whose work it reviews."""
+    """Set every agent's `sources` (its primary files): shared_sources plus its own role's sources."""
     own = team.role_sources()
     agents = []
     for a in roster.agents:
@@ -89,10 +87,14 @@ async def build_pack(
 def assemble_pack(
     name: str, files: dict[str, str], team: TeamHints, phases: PhaseSettings, roster: Roster
 ) -> Pack:
-    """Build a Pack from an existing roster (e.g. one loaded from a file by a dev script)."""
+    """Build a Pack from an existing roster (e.g. one loaded from a file by a dev script).
+    The built-in agents' phases are reset from code, so an older roster file still runs."""
     missing = [b for b in BUILTIN_IDS if b not in {a.id for a in roster.agents}]
     if missing:
         raise PackError(f"roster has no {missing}")
+    roster = roster.model_copy(update={"agents": [
+        a.model_copy(update={"phases": list(BUILTIN_PHASES[a.id])}) if a.id in BUILTIN_IDS else a for a in roster.agents
+    ]})
     return Pack(
         pack_id=pack_hash(files),
         name=name,

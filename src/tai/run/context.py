@@ -1,124 +1,268 @@
-"""Builds the user message for one turn: the task, the idea, the documents and the run state.
+"""What an agent sees: its message pool and the message for its next turn.
 
-The agent's system prompt (from the roster) says who it is; this message says what to do now
-and gives everything it may use. Agents have no tools, so the documents are injected here:
-the agent's own `sources`, or for the critic, the sources of the agents whose work it reviews.
+Every agent has one pool for the whole run, which only grows:
+
+    system     the agent's system prompt (roster)
+    user       first message: all documents, the rules, its primary files, (chair and critic:
+               the team), the idea, the brief
+    user       turn input     \\  one pair per accepted turn
+    assistant  applied reply  /
+
+The prefix never changes, so the provider's prompt cache stays valid. The turn input is built
+from the agent's inbox (see tai.run.state): the chair's notes with the issues and numbers they
+cite inserted word for word by code, answers to its questions, and for the chair and the critic
+the other agents' turns. Experts know only the chair: code removes other agents' ids from every
+text it inserts for an expert.
 """
 
 import json
+import re
 from typing import Any
 
-from tai.bootstrap.pack import Pack
+from tai.bootstrap.pack import PACK_ENTRY, Pack
 from tai.bootstrap.roster import AgentSpec
-from tai.orchestrator.phases import CHAIR_ID, CRITIC_ID, PHASE_BY_ID, PhaseId
-from tai.run.schema import StepSpec
-from tai.run.state import AgentRequest, RunState
+from tai.inference import Message, Role
+from tai.orchestrator.phases import CHAIR_ID, PHASE_BY_ID, PhaseId
+from tai.run.schema import StepSpec, agent_role
+from tai.run.state import Issue, LedgerNumber, Pool, Question, RunState, TurnRecord
 
 RULES = """\
 - Reply with one JSON object that matches the response schema. No text outside it.
 - Write in English, even when the input or the documents are in Russian.
-- Use only the idea text, the documents and the run state above. Do not invent facts, suppliers, \
-prices or figures. Where data is missing, say so: add a number with kind `missing` and say what \
-data or test would give it.
+- Use only the idea text, the documents and what you are told in this conversation. Do not \
+invent facts, suppliers, prices or figures. Where data is missing, say so: add a number with \
+kind `missing` and say what data or test would give it.
 - Every number you state goes into `numbers` with a local id (n1, n2, ...), value, unit, kind and \
 source. Claims and payload fields refer to numbers by id in `number_ids`; to reuse a number that \
-is already in the ledger, cite its ledger id (e.g. t003.n1) instead of adding it again.
-- Open an issue for a problem; resolve an open issue only with evidence. Refer to issues by id.
-- Stay in your own area; leave other areas to the agents who own them.
+already has a ledger id (e.g. t003.n1), cite that id instead of adding it again.
+- Raise a problem as an issue; change an issue's status only with evidence. Refer to issues by id (I1, I2, ...).
+- Stay in your own area, as your system prompt defines it.
 - Never suggest contacting any company or supplier named in the data."""
 
+HOW_EXPERT = """\
+You work with the chair, who runs the process. Each turn you get one message with your task, \
+what the chair passed on to you and the answer to any question you asked. You may ask the chair \
+one question in `ask_chair` when the step allows it; the chair gets you an answer. You answer \
+only to the chair."""
 
-def documents_for(pack: Pack, agent: AgentSpec, phase: PhaseId) -> list[str]:
-    """Pack files injected into this agent's turn. The critic reviews other agents' work, so it
-    gets the union of the sources of the experts in the phase."""
-    if agent.id != CRITIC_ID:
-        return agent.sources
-    paths: set[str] = set(agent.sources)
-    for a in pack.roster.members(phase):
-        if a.id not in (CHAIR_ID, CRITIC_ID):
-            paths.update(a.sources)
-    return sorted(paths)
+HOW_CRITIC = """\
+You review the other agents' work. Each turn you get every turn the other agents took since your \
+last one, and what the chair passed on to you. Name the agent each problem comes from \
+(`against_agent`). You may ask the chair one question in `ask_chair` when the step allows it."""
+
+HOW_CHAIR = """\
+You run the process; code enforces it. You open each phase with a note for each member, and \
+after each turn you moderate: you pass each agent what it needs to know (experts know only you, \
+so never name another agent to an expert), assign new issues, route questions, and choose who \
+speaks next. You decide the verdict at the end of the debate. You add no facts of your own: \
+cite issue ids and ledger number ids, and code inserts them word for word."""
+
+# What a phase is, as an expert is told it (the full purpose texts name the other agents).
+EXPERT_PHASE_TEXT = {
+    PhaseId.SCREEN: "a quick check of hard constraints before the full assessment",
+    PhaseId.DEBATE: "the assessment of the idea, over a few passes",
+    PhaseId.VERDICT: "the last question before the chair decides the verdict",
+    PhaseId.PLAN: "writing the build plan, one section per area",
+}
 
 
-def build_user_message(
+def documents(pack: Pack) -> list[str]:
+    """Every pack file an agent gets: all of them except pack.yaml, which names the team."""
+    return sorted(p for p in pack.files if p != PACK_ENTRY)
+
+
+def first_message(pack: Pack, state: RunState, agent: AgentSpec, with_brief: bool) -> str:
+    role = agent_role(agent.id)
+    parts = ["# Documents", "All documents for this run. Your primary files are named further down; the rest is background."]
+    parts += [f'<file path="{p}">\n{pack.files[p].strip()}\n</file>' for p in documents(pack)]
+    parts += ["", "# Rules", RULES, "", "# How this works", {"expert": HOW_EXPERT, "critic": HOW_CRITIC, "chair": HOW_CHAIR}[role]]
+    parts += ["", "# Your primary files"]
+    parts += [f"- {p}" for p in agent.sources] or ["(none: you work across all documents)"]
+    if role != "expert":
+        parts += ["", "# The team"]
+        parts += [f"- `{a.id}` ({a.name}): {a.role}" for a in pack.roster.agents]
+    parts += ["", "# The idea", f"Source: {state.idea_source}", "<idea>", state.idea.strip(), "</idea>"]
+    if with_brief and state.brief is not None:
+        parts += ["", "# Brief (from intake)", _json(state.brief)]
+    return "\n".join(parts)
+
+
+def chat_messages(pack: Pack, state: RunState, agent: AgentSpec, pool: Pool) -> list[Message]:
+    """The agent's whole pool as chat messages (without the next turn's input)."""
+    return [
+        Message.system(agent.system_prompt),
+        Message.user(first_message(pack, state, agent, pool.with_brief)),
+        *(Message(Role(m.role), m.content) for m in pool.messages),
+    ]
+
+
+# --- the per-turn message ----------------------------------------------------------------------
+
+
+def turn_message(
     pack: Pack,
     state: RunState,
     agent: AgentSpec,
     phase: PhaseId,
     spec: StepSpec,
+    n: int,
     *,
-    request: AgentRequest | None = None,
+    ask: bool,
     extra: str | None = None,
-) -> str:
-    phase_spec = PHASE_BY_ID[phase]
-    parts = [
-        "# Your turn",
-        f"Phase: `{phase}`: {phase_spec.purpose}",
-        f"Step: `{spec.step}`. You are `{agent.id}` ({agent.name}).",
-        "",
-        "## Task",
-        spec.task,
-    ]
-    if request is not None:
-        parts += ["", f"Request {request.id} from `{request.from_agent}`:", f"> {request.question}"]
+    question: Question | None = None,
+) -> tuple[str, int]:
+    """The user message for turn `n`, and how many inbox items it delivers (they are removed
+    from the inbox only when the turn succeeds)."""
+    viewer = agent.id
+    expert = agent_role(viewer) == "expert"
+    ids = {a.id for a in pack.roster.agents}
+    s = (lambda text: scrub(text, viewer, ids)) if expert else (lambda text: text)
+    inbox = list(state.inboxes.get(viewer, []))
+
+    phase_text = EXPERT_PHASE_TEXT.get(phase, "") if expert else PHASE_BY_ID[phase].purpose
+    parts = [f"# Turn t{n:03d}: phase `{phase}`, step `{spec.step}`. You are `{viewer}`.", f"Phase: {phase_text}", "", "## Task", spec.task]
+    if ask:
+        parts.append("You may ask the chair one question in `ask_chair` (null if you have none).")
     if extra:
         parts += ["", extra]
+    if question is not None:
+        asker = "" if expert else f" from `{question.from_agent}`"
+        parts += ["", f"## Question {question.id}{asker}, forwarded by the chair", f"> {s(question.question)}"]
 
-    parts += ["", "## The idea", f"Source: {state.idea_source}", "<idea>", state.idea.strip(), "</idea>"]
-    if state.brief is not None:
-        parts += ["", "## Brief (from intake)", _json(state.brief)]
-
-    docs = documents_for(pack, agent, phase)
-    if docs:
-        parts += ["", "## Documents"]
-        parts += [f'<file path="{p}">\n{pack.files[p].strip()}\n</file>' for p in docs]
-
-    parts += ["", "## Run state", "", "### Agents"]
-    parts += [f"- `{a.id}`: {a.role}" for a in pack.roster.agents]
-    parts += ["", "### Number ledger"]
-    parts += [_number_line(n) for n in state.numbers.values()] or ["(empty)"]
-    parts += ["", "### Open issues"]
-    parts += [
-        f"- {i.id} [{i.severity}] opened by `{i.opened_by}`"
-        + (f" against `{i.against_agent}`" if i.against_agent else "")
-        + f": {i.title}. {i.detail}"
-        for i in state.open_issues()
-    ] or ["(none)"]
-    resolved = [i for i in state.issues if i.status == "resolved"]
-    if resolved:
-        parts += ["", "### Resolved issues"]
-        parts += [f"- {i.id}: {i.title} ({i.history[-1].note})" for i in resolved]
-    answered = [r for r in state.requests if r.status == "answered" and r.answer_turn is not None]
-    if answered:
-        parts += ["", "### Answered requests"]
-        for r in answered:
-            parts.append(f"- {r.id} `{r.from_agent}` asked `{r.to_agent}`: {r.question} (answer in turn t{r.answer_turn:03d})")
-    parts += ["", "### Earlier turns"]
-    parts += [_turn_block(t.n, t.phase, t.step, t.agent, t.message) for t in state.turns if t.status == "ok"] or ["(none)"]
-
-    parts += ["", "## Rules", RULES]
-    return "\n".join(parts)
+    notes = [i for i in inbox if i.kind == "note"]
+    if notes:
+        parts += ["", "## From the chair"]
+        for item in notes:
+            parts += ["", s(item.text)]
+            if item.issue_ids:
+                parts += ["Issues cited:"] + [issue_line(i, viewer, s) for i in _issues(state, item.issue_ids)]
+            if item.number_ids:
+                parts += ["Numbers cited:"] + [number_line(x, viewer, s) for x in _numbers(state, item.number_ids)]
+    for item in (i for i in inbox if i.kind == "answer"):
+        parts += ["", f"## Answer to your question {item.question_id} (from the chair)", s(item.text)]
+    infos = [i for i in inbox if i.kind == "info"]
+    if infos:
+        parts += ["", "## Notices"] + [f"- {s(i.text)}" for i in infos]
+    if expert:
+        changed = issue_changes(state, viewer)
+        if changed:
+            parts += ["", "## Issue changes since your last turn"] + [issue_line(i, viewer, s) for i in changed]
+    turns = [state.turn(i.turn) for i in inbox if i.kind == "turn" and i.turn is not None]
+    turns = [t for t in turns if t is not None and t.message is not None]
+    if turns:
+        parts += ["", "## Turns since your last turn"] + [render_turn(t, viewer) for t in turns]
+    return "\n".join(parts), len(inbox)
 
 
-def _json(obj: Any) -> str:
-    return json.dumps(obj, ensure_ascii=False, indent=1)
+def deliver(state: RunState, agent_id: str, delivered: int) -> None:
+    """After a successful turn: drop the delivered inbox items and remember the issue statuses seen."""
+    inbox = state.inboxes.get(agent_id, [])
+    del inbox[:delivered]
+    if agent_role(agent_id) == "expert":
+        seen = state.issue_seen.setdefault(agent_id, {})
+        for i in _relevant_issues(state, agent_id):
+            seen[i.id] = i.status
 
 
-def _number_line(n: Any) -> str:
-    value = "missing" if n.value is None else f"{n.value:g} {n.unit}"
-    return f"- {n.id}: {n.label} = {value} ({n.kind}; {n.source}; by `{n.by_agent}`)"
+def issue_changes(state: RunState, agent_id: str) -> list[Issue]:
+    """Issues about this expert's work or opened by it that are new or changed status since its last turn."""
+    seen = state.issue_seen.get(agent_id, {})
+    return [i for i in _relevant_issues(state, agent_id) if seen.get(i.id) != i.status]
 
 
-def _turn_block(n: int, phase: str, step: str, agent: str, msg: dict[str, Any] | None) -> str:
-    """Compact view of an earlier turn: summary, claims and the step payload."""
-    if msg is None:
-        return ""
-    lines = [f"#### t{n:03d} `{agent}` ({phase}/{step})", msg.get("summary", "")]
+def _relevant_issues(state: RunState, agent_id: str) -> list[Issue]:
+    return [i for i in state.issues if agent_id in (i.against_agent, i.opened_by)]
+
+
+# --- rendering ---------------------------------------------------------------------------------
+
+
+def scrub(text: str, viewer: str, ids: set[str]) -> str:
+    """Replace other agents' ids in a text an expert will see (experts know only the chair)."""
+    for a in sorted(ids - {viewer, CHAIR_ID}, key=len, reverse=True):
+        text = re.sub(rf"`?\b{re.escape(a)}\b`?", "another area", text)
+    return text
+
+
+def issue_line(i: Issue, viewer: str, s=lambda x: x) -> str:
+    if agent_role(viewer) == "expert":
+        tags = [i.severity, i.status]
+        if i.against_agent == viewer:
+            tags.append("about your work")
+        if i.opened_by == viewer:
+            tags.append("raised by you")
+        line = f"- {i.id} [{', '.join(tags)}] {s(i.title)}: {s(i.detail)}"
+    else:
+        against = f" against `{i.against_agent}`" if i.against_agent else ""
+        line = f"- {i.id} [{i.severity}, {i.status}] opened by `{i.opened_by}`{against}: {i.title}: {i.detail}"
+    if i.status != "open" and i.history:
+        line += f" (last: {i.history[-1].action}: {s(i.history[-1].note)})"
+    return line
+
+
+def number_line(x: LedgerNumber, viewer: str, s=lambda v: v) -> str:
+    value = "missing" if x.value is None else f"{x.value:.10g} {x.unit}"
+    by = "" if agent_role(viewer) == "expert" else f"; by `{x.by_agent}`"
+    return f"- {x.id}: {s(x.label)} = {value} ({x.kind}; {s(x.source)}{by})"
+
+
+def render_turn(t: TurnRecord, viewer: str) -> str:
+    """Compact view of an applied turn, for the chair and the critic."""
+    msg = t.message or {}
+    lines = [f"### t{t.n:03d} `{t.agent}` ({t.phase}/{t.step})", msg.get("summary", "")]
     for c in msg.get("claims", []):
         refs = f" [{', '.join(c['number_ids'])}]" if c["number_ids"] else ""
         lines.append(f"- {c['text']}{refs}")
-    skip = {"summary", "claims", "numbers", "issues_opened", "issues_resolved", "needs", "brief"}
+    if msg.get("numbers"):
+        lines.append("Numbers:")
+        for n in msg["numbers"]:
+            value = "missing" if n["value"] is None else f"{n['value']:.10g} {n['unit']}"
+            lines.append(f"- {n['id']}: {n['label']} = {value} ({n['kind']}; {n['source']})")
+    if msg.get("issues_opened"):
+        lines.append("Issues opened:")
+        for i in msg["issues_opened"]:
+            against = f" against `{i['against_agent']}`" if i.get("against_agent") else ""
+            lines.append(f"- {i['id']} [{i['severity']}]{against}: {i['title']}: {i['detail']}")
+    if msg.get("issue_updates"):
+        lines.append("Issue updates:")
+        lines += [f"- {u['issue_id']} -> {u['status']}: {u['note']}" for u in msg["issue_updates"]]
+    if msg.get("ask_chair"):
+        lines.append(f"Asked the chair: {msg['ask_chair']}")
+    if (mod := msg.get("moderation")) is not None:
+        lines += [_note_line(n) for n in mod["notes"] if n["agent"] != viewer]
+        lines += [f"- assigned {a['issue_id']} to `{a['against_agent']}`" for a in mod["assignments"]]
+        lines += [f"- marked {u['issue_id']} as a data gap: {u['note']}" for u in mod["issue_updates"]]
+        if mod["route"]:
+            lines.append(f"- routed the pending question to `{mod['route']['to']}`")
+        nxt = mod["next"]
+        lines.append(f"- next: {nxt['action']}" + (f" `{nxt['agent']}`" if nxt["agent"] else ""))
+    elif (opening := msg.get("phase_opening")) is not None:
+        lines += [_note_line(n) for n in opening["openings"] if n["agent"] != viewer]
+    skip = {"summary", "claims", "numbers", "issues_opened", "issue_updates", "ask_chair", "moderation", "phase_opening"}
     for key, value in msg.items():
         if key not in skip:
             lines.append(f"{key}: {_json(value)}")
     return "\n".join(lines)
+
+
+def _note_line(n: dict[str, Any]) -> str:
+    refs = [*n["issue_ids"], *n["number_ids"]]
+    return f"- to `{n['agent']}`: {n['text']}" + (f" [{', '.join(refs)}]" if refs else "")
+
+
+def _issues(state: RunState, ids: list[str]) -> list[Issue]:
+    return [i for i in (state.issue(x) for x in dict.fromkeys(ids)) if i is not None]
+
+
+def _numbers(state: RunState, ids: list[str]) -> list[LedgerNumber]:
+    return [n for n in (state.numbers.get(x) for x in dict.fromkeys(ids)) if n is not None]
+
+
+def _json(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def reply_text(msg: dict[str, Any]) -> str:
+    """The applied reply as it is stored in the pool."""
+    return json.dumps(msg, ensure_ascii=False, separators=(",", ":"))
+

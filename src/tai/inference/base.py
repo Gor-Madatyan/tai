@@ -1,7 +1,8 @@
 """Provider-neutral inference interface.
 
 The rest of the app depends only on this module. A provider (OpenRouter today) is an
-abstract factory: `InferenceProvider` creates `ChatModel` products bound to a model id.
+abstract factory: `InferenceProvider` creates `ChatModel` products bound to a model id, and
+optionally `DecisionModel` products (models that return probabilities over fixed options).
 To add another provider, subclass both and register the provider in `tai.inference.factory`.
 """
 
@@ -52,6 +53,11 @@ class ChatRequest:
     seed: int | None = None
     json_schema: JsonSchema | None = None
     reasoning_effort: str | None = None  # "low" | "medium" | "high"; ignored by models without reasoning
+    # Identifies one conversation (here: one agent's message pool) so the provider can keep it on
+    # the same upstream and reuse its prompt cache. None: no session.
+    session_id: str | None = None
+    # Ask for prompt caching where a model needs it requested explicitly (Anthropic models).
+    prompt_cache: bool = False
 
 
 @dataclass(frozen=True)
@@ -59,6 +65,8 @@ class Usage:
     prompt_tokens: int
     completion_tokens: int
     cost_usd: float | None = None  # None when the provider does not report cost
+    cached_tokens: int = 0  # prompt tokens read from the provider's cache (part of prompt_tokens)
+    cache_write_tokens: int = 0  # prompt tokens written to the cache
 
 
 @dataclass(frozen=True)
@@ -67,6 +75,25 @@ class ChatResponse:
     model: str  # the model that actually answered (may differ from the requested id)
     finish_reason: str | None
     usage: Usage | None
+    raw: dict[str, Any] = field(repr=False, default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ChoiceRequest:
+    """One multiple-choice decision: pick one of `options` (key -> description) given `state`."""
+
+    state: str
+    instructions: str
+    options: dict[str, str]
+
+
+@dataclass(frozen=True)
+class ChoiceResult:
+    choice: str | None  # None when the model refused
+    probabilities: dict[str, float]
+    confidence: float | None
+    model: str
+    usage: Usage | None = None
     raw: dict[str, Any] = field(repr=False, default_factory=dict)
 
 
@@ -96,6 +123,17 @@ class ChatModel(ABC):
     async def complete(self, request: ChatRequest) -> ChatResponse: ...
 
 
+class DecisionModel(ABC):
+    """Product: a decision model bound to one model id. It returns calibrated probabilities over
+    fixed options instead of text."""
+
+    def __init__(self, model_id: str) -> None:
+        self.model_id = model_id
+
+    @abstractmethod
+    async def choose(self, request: ChoiceRequest) -> ChoiceResult: ...
+
+
 class InferenceProvider(ABC):
     """Abstract factory: creates chat models for one provider and owns shared resources
     (HTTP connection pool, credentials). Close it when done, or use `async with`."""
@@ -104,6 +142,10 @@ class InferenceProvider(ABC):
 
     @abstractmethod
     def chat_model(self, model_id: str) -> ChatModel: ...
+
+    def decision_model(self, model_id: str) -> DecisionModel:
+        """A decision model. Providers without decision models raise NotImplementedError."""
+        raise NotImplementedError(f"{self.name} has no decision models")
 
     async def aclose(self) -> None:
         pass

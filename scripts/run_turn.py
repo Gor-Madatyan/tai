@@ -7,10 +7,12 @@
     uv run python scripts/run_turn.py domain_packs/bentonite --data data --roster resp.json --idea sample:C
 
     # more turns on an existing run: --run <dir> --agent raw_material --phase screen --step checks
+    # (the script saves state.json after its turn; pools and inboxes are restored from it)
 
 --idea takes `sample:A|B|C` (from data/05_sample_inputs.md), a product profile id such as `P01`,
 `@path/to/file`, or the idea text itself. The run directory (default outputs/dev/<run_id>) holds
-state.json after every turn. A roster loaded with --roster must belong to the same pack.
+state.json after the turn. A roster loaded with --roster must belong to the same pack. Steps that
+need rules from the orchestrator (moderate, decide, answer) are better tried through run_idea.py.
 """
 
 import argparse
@@ -71,7 +73,7 @@ async def main() -> int:
     ap.add_argument("--agent", default="chair")
     ap.add_argument("--phase", default="intake", choices=[p.value for p in PhaseId])
     ap.add_argument("--step", default="normalize")
-    ap.add_argument("--request", help="request id to answer (with --step answer)")
+    ap.add_argument("--question", help="question id to answer (with --step answer)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
@@ -104,20 +106,21 @@ async def main() -> int:
             run_dir = args.out / run_id
             state = RunState(run_id=run_id, pack_id=pack.pack_id, idea=idea, idea_source=source)
 
+        question = state.question(args.question) if args.question else None
         try:
-            record = await run_turn(
-                provider, pack, state, run_dir, args.agent, PhaseId(args.phase), args.step, request_id=args.request
-            )
+            record = await run_turn(provider, pack, state, args.agent, PhaseId(args.phase), args.step, question=question)
         except TurnFailed as e:
+            state.save(run_dir)
             print(f"FAILED: {e}", file=sys.stderr)
             print(f"state: {run_dir}/state.json", file=sys.stderr)
             return 1
+        state.save(run_dir)
 
     print(json.dumps(record.message, ensure_ascii=False, indent=2))
     u = record.usage
     print(
         f"\nt{record.n:03d} {record.agent} {record.phase}/{record.step}: ok after {record.attempts} attempt(s), "
-        f"{u.prompt_tokens}+{u.completion_tokens} tokens, model {record.answered_by}"
+        f"{u.prompt_tokens} ({u.cached_tokens} cached)+{u.completion_tokens} tokens, model {record.answered_by}"
     )
     print(f"state: {run_dir}/state.json")
     return 0

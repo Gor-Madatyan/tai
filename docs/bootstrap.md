@@ -11,13 +11,13 @@ A pack is `dict[path, text]`. [scripts/push_pack.py](../scripts/push_pack.py) `r
 - `team:` → [`TeamHints`](../src/tai/bootstrap/roster.py). `chair` and `critic` are always added to `required_roles`. A pack may reword their description but cannot remove them or pin their phases. Validation checks: `min_agents ≤ max_agents ≤ 12`, required ids unique and no more of them than `max_agents`, and phases pinned on required roles do not by themselves exceed a phase's upper limit (screen allows at most 2).
 - `phases:` → [`PhaseSettings`](../src/tai/orchestrator/phases.py): caps with defaults and hard ceilings (see [run-lifecycle.md](run-lifecycle.md#caps)).
 
-Every source pattern (`shared_sources`, `required_roles[].sources`) must match at least one file. A pattern is an exact path, or a prefix ending in `/`.
+Every source pattern (`shared_sources`, `required_roles[].sources`) must match at least one file. A pattern is an exact path, or a prefix ending in `/`. **Sources are primary files, not a filter:** every agent gets every pack file except `pack.yaml` in the first message of its pool (see [turn-layer.md](turn-layer.md#pools-and-the-turn-message)), and its `sources` are named there as its own area.
 
 ### The bentonite pack
 
 [domain_packs/bentonite/pack.yaml](../domain_packs/bentonite/pack.yaml) fixes the team at exactly 7 agents: chair, critic and five required experts. It pins each expert's phases and sources:
 
-| Expert | Phases | Own sources |
+| Expert | Phases | Primary files |
 |--------|--------|-------------|
 | `raw_material` | screen, debate, plan | `data/02_raw_material.md` |
 | `process_equipment` | debate, plan | `data/03_equipment/` |
@@ -25,7 +25,7 @@ Every source pattern (`shared_sources`, `required_roles[].sources`) must match a
 | `market_pricing` | debate, plan | `data/04_market/` (includes the largest file, `competitor_products.csv`) |
 | `unit_economics` | debate, plan | `line_composition.csv`, `markets.csv` |
 
-`shared_sources: [data/README.md, data/02_raw_material.md]`, so every agent gets both files in every turn. With everything pinned, the creator's only free choices for this pack are names, roles, models, budgets, reasoning effort and system prompts.
+`shared_sources: [data/README.md, data/02_raw_material.md]`, so both files are among every agent's primary files. With everything pinned, the creator's free choices for this pack are names, roles, models, budgets, reasoning effort, system prompts and the **speaking order** in each phase.
 
 ## 2. The model catalog
 
@@ -34,9 +34,10 @@ Every source pattern (`shared_sources`, `required_roles[].sources`) must match a
 - `AGENT_MODEL_CATALOG`, if set, is used as an explicit path.
 - Otherwise `AGENT_MODEL_PROFILE` picks it: `prod` (or unset) → `config/model_catalog.yaml`, and `<name>` → `config/model_catalog.<name>.yaml`.
 
-Code reads only two keys:
+Code reads only these keys:
 
 - `models:` gives the allowlist. Its keys become the `enum` for `model` in the creator's JSON schema.
+- `models.<id>.context_tokens` gives each model's context window. The chair's and the critic's models must state one of at least 128K tokens, because they read every turn of a run.
 - `max_agents_per_model:` gives hard caps, which are checked in `validate_roster`.
 
 Everything else (per-model notes, `work_types`, `escalation_to_strongest`, `rules`, `default_mapping`, `fallback_chain`) is **text for the creator only**. The creator gets the whole file word for word, so you can change model guidance without changing code. It also means that rules written there are not enforced unless code enforces them. See [harness-optimization.md](harness-optimization.md#gaps-between-config-docs-and-code).
@@ -51,9 +52,16 @@ Everything else (per-model notes, `work_types`, `escalation_to_strongest`, `rule
 
 `create_roster` makes **one structured-output call** to `AGENT_CREATOR_MODEL` (temperature 0.2, seed 7, `max_tokens` 32 000):
 
-- **System** ([`CREATOR_SYSTEM`](../src/tai/bootstrap/creator.py#L49)): what the orchestrator does, the phase table generated from `PHASES` (so it cannot drift from the code), the roles of chair and critic, how to tag phases, how to pick models, the token floors per reasoning effort, and the rules every system prompt must follow. Those rules: set scope and out-of-scope, name the pack facts to rely on, label every number, invent nothing, contact no one, and answer in the requested structure. The prompts should be 150–400 words.
-- **User** (`_user_message`): the catalog text, the team constraints (count, required roles with their pinned phases and documents, shared sources, the pack's `instructions`), then **every pack file in full**, `data/` included.
-- **Schema** (`roster_schema`): `{team_rationale, agents[]}`. Each agent has `id, name, role, model (enum), model_rationale, max_tokens, reasoning_effort (enum), system_prompt, phases (enum)`.
+- **System** ([`CREATOR_SYSTEM`](../src/tai/bootstrap/creator.py)):
+  - how a run works: one turn at a time; every agent gets all documents once; the chair moderates; experts know only the chair; the critic sees every turn;
+  - the phase table, generated from `PHASES` so it cannot drift from the code;
+  - the roles of the chair (it moderates, routes and decides the verdict) and the critic;
+  - how to tag phases and give the speaking `order`;
+  - how to pick models, including the 128K context the chair and critic need;
+  - the token floors per reasoning effort;
+  - the rules every system prompt must follow: state the scope explicitly and tell the agent to leave everything else alone; for an expert, **without naming other agents or saying that they exist**; name the agent's primary files; for an expert, say it works with the chair only; label every number; invent nothing; contact no one; answer in the requested structure. The prompts should be 150–400 words.
+- **User** (`_user_message`): the catalog text, the team constraints (count, required roles with their pinned phases and primary files, shared primary files, the pack's `instructions`), then **every pack file in full**, `data/` included.
+- **Schema** (`roster_schema`): `{team_rationale, agents[], order}`. Each agent has `id, name, role, model (enum), model_rationale, max_tokens, reasoning_effort (enum), system_prompt, phases (enum)`. `order` has one list of expert ids per taggable phase (`screen`, `debate`, `plan`).
 
 ## 4. Validation and retries
 
@@ -63,6 +71,8 @@ Everything else (per-model notes, `work_types`, `escalation_to_strongest`, `rule
 - each agent parses as an `AgentSpec`, has a snake_case id of 2–40 characters, a model from the catalog, `max_tokens` from 256 to 32 000, and a system prompt of at least 50 words
 - `max_agents_per_model` holds, ids are unique, and every required id is present
 - phase tags (pinned tags override the creator's): every expert has at least one phase, screen has 1–2 experts, debate at least 2, and plan at least 1
+- `order`: each phase's list holds exactly the experts tagged into it (after pinning), each once
+- the chair's and the critic's models state `context_tokens` of at least 128 000 in the catalog
 
 The retry policy:
 
@@ -76,8 +86,8 @@ The retry policy:
 ## 5. Code fixes after acceptance
 
 - `apply_token_floors` raises `max_tokens` to 1000, 2000 or 4000 for low, medium or high reasoning effort. Reasoning tokens count toward `max_tokens`, and a high-effort agent with a small budget returns cut-off JSON.
-- `assign_phases`: chair gets `[intake, verdict, plan]` and critic gets `[screen, debate, plan]` (from `BUILTIN_PHASES`). Pinned phases override the creator's tags. Remaining tags are deduplicated and sorted into phase order.
-- `attach_sources`: each agent's `sources` become `shared_sources` plus its required role's own sources, resolved to concrete paths. Experts the creator invented (not required roles) get only the shared sources. The critic gets the union of the phase's experts' sources at turn time, not here.
+- `assign_phases`: the chair gets every phase (it opens and moderates them) and the critic gets `[screen, debate, verdict, plan]` (from `BUILTIN_PHASES`). Pinned phases override the creator's tags. Remaining tags are deduplicated and sorted into phase order. `assemble_pack` resets the built-in phases the same way, so an older `roster.json` still runs; a roster without `order` falls back to roster order.
+- `attach_sources`: each agent's `sources` (its primary files) become `shared_sources` plus its required role's own sources, resolved to concrete paths. Experts the creator invented (not required roles) and the critic get only the shared ones.
 
 ## Observed roster (smoke runs)
 
@@ -93,4 +103,4 @@ Every run in `outputs/dev/` used the same roster (`roster.json` has the same has
 | market_pricing | 6000 / medium |
 | unit_economics | 8000 / high |
 
-The generated system prompts are short: 1.1–1.3K characters (159–200 words), at the low end of the 150–400 words asked for. Everything else an agent knows comes from the turn message.
+This roster predates the speaking model (it has no `order`, and its prompts mention the other agents). The generated system prompts are short: 1.1–1.3K characters (159–200 words), at the low end of the 150–400 words asked for. A new roster is needed for the first runs of the new model (to-do item 1 in [handoff.md](handoff.md)).

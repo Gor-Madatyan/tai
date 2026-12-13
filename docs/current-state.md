@@ -1,5 +1,7 @@
 # Current state: what the runs show
 
+**These measurements are of the old speaking model** (concurrent steps, `needs`, votes, one shared transcript), which the sequential, chair-led model ([speaking-model.md](speaking-model.md)) has replaced. They are the baseline that the first runs of the new model will be compared with (to-do item 1 in [handoff.md](handoff.md)). New measurements will be added here after those runs.
+
 Everything on this page is measured from the run dirs in `outputs/dev/` (gitignored) at commit `4db158a`. The runs used the **smoke profile**: one roster, every agent on `meta/muse-ember-1.1:free`, with deepseek as the creator. Numbers like these depend on the model, so recheck them on the dev or prod profile before acting on them. The measuring scripts read `state.json`, `roster.json` and the output files. Nothing on this page quotes the confidential data.
 
 ## Inventory of `outputs/dev/`

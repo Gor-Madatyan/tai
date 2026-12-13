@@ -1,4 +1,12 @@
-"""OpenRouter implementation of the inference interface (OpenAI-compatible chat completions)."""
+"""OpenRouter implementation of the inference interface: OpenAI-compatible chat completions,
+and decision models through OpenRouter's Decisions API (`POST /api/alpha/decisions`).
+
+Prompt caching: a request with `session_id` lets OpenRouter keep the conversation on the same
+upstream provider (sticky routing), so its cache stays warm. Setting a manual `provider.order`
+would turn sticky routing off, so we never set one. Anthropic models cache only when asked: for
+them, `prompt_cache` adds the top-level `cache_control`, which moves the breakpoint forward as
+the conversation grows.
+"""
 
 import asyncio
 import logging
@@ -11,6 +19,9 @@ from tai.inference.base import (
     ChatModel,
     ChatRequest,
     ChatResponse,
+    ChoiceRequest,
+    ChoiceResult,
+    DecisionModel,
     InferenceAuthError,
     InferenceError,
     InferenceProvider,
@@ -20,6 +31,9 @@ from tai.inference.base import (
 )
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+DECISIONS_PATH = "/alpha/decisions"  # under /api, next to /v1
+# Models that cache only with an explicit cache_control (OpenRouter model id prefixes).
+EXPLICIT_CACHE_PREFIXES = ("anthropic/",)
 # Calls are non-streaming, so the whole completion must arrive within the read timeout.
 # Bootstrap calls have taken up to ~150 s; 600 s leaves room. Connecting stays short so an
 # unreachable OpenRouter fails fast instead of hanging.
@@ -54,6 +68,7 @@ class OpenRouterProvider(InferenceProvider):
         self.max_retries = max_retries
         self._supported: dict[str, frozenset[str]] | None = None
         self._supported_lock = asyncio.Lock()
+        self._decisions_url = base_url.rstrip("/").rsplit("/", 1)[0] + DECISIONS_PATH
         self._http = httpx.AsyncClient(
             base_url=base_url,
             headers=headers,
@@ -72,6 +87,9 @@ class OpenRouterProvider(InferenceProvider):
 
     def chat_model(self, model_id: str) -> ChatModel:
         return OpenRouterChatModel(self, model_id)
+
+    def decision_model(self, model_id: str) -> DecisionModel:
+        return OpenRouterDecisionModel(self, model_id)
 
     async def aclose(self) -> None:
         await self._http.aclose()
@@ -94,7 +112,8 @@ class OpenRouterProvider(InferenceProvider):
         return self._supported.get(model_id)
 
     async def post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """POST with retry and exponential backoff on transient failures."""
+        """POST with retry and exponential backoff on transient failures. `path` is relative to
+        the base URL, or an absolute URL."""
         last: Exception | None = None
         for attempt in range(self.max_retries + 1):
             if attempt:
@@ -162,6 +181,10 @@ class OpenRouterChatModel(ChatModel):
             }
             # Route only to upstream providers that honour response_format.
             payload["provider"] = {"require_parameters": True}
+        if req.session_id is not None:
+            payload["session_id"] = req.session_id[:256]
+        if req.prompt_cache and self.model_id.startswith(EXPLICIT_CACHE_PREFIXES):
+            payload["cache_control"] = {"type": "ephemeral"}
         if supported is not None:
             for key, param in OPTIONAL_PARAMS.items():
                 if key in payload and param not in supported:
@@ -185,10 +208,13 @@ class OpenRouterChatModel(ChatModel):
 
         usage = None
         if u := data.get("usage"):
+            details = u.get("prompt_tokens_details") or {}
             usage = Usage(
                 prompt_tokens=u.get("prompt_tokens", 0),
                 completion_tokens=u.get("completion_tokens", 0),
                 cost_usd=u.get("cost"),
+                cached_tokens=details.get("cached_tokens") or 0,
+                cache_write_tokens=details.get("cache_write_tokens") or 0,
             )
         return ChatResponse(
             content=content,
@@ -196,4 +222,46 @@ class OpenRouterChatModel(ChatModel):
             finish_reason=choice.get("finish_reason"),
             usage=usage,
             raw=data,
+        )
+
+
+class OpenRouterDecisionModel(DecisionModel):
+    """A decision model (e.g. perplexity/pplx-decider-v1.3:free) behind OpenRouter's Decisions API."""
+
+    QUESTION = "pick"
+
+    def __init__(self, provider: OpenRouterProvider, model_id: str) -> None:
+        super().__init__(model_id)
+        self._provider = provider
+
+    async def choose(self, request: ChoiceRequest) -> ChoiceResult:
+        payload = {
+            "model": self.model_id,
+            "state": request.state,
+            "questions": {
+                self.QUESTION: {"type": "choice", "instructions": request.instructions, "criteria": request.options}
+            },
+        }
+        data = await self._provider.post(self._provider._decisions_url, payload)
+        if "error" in data:
+            raise InferenceResponseError(f"OpenRouter error: {data['error']}")
+        try:
+            answer = data["answers"][self.QUESTION]
+        except (KeyError, TypeError) as e:
+            raise InferenceResponseError(f"unexpected decision response shape: {data}") from e
+        usage = None
+        if u := data.get("usage"):
+            usage = Usage(
+                prompt_tokens=u.get("input_tokens", 0),
+                completion_tokens=u.get("output_tokens", 0),
+                cost_usd=u.get("cost"),
+                cached_tokens=(u.get("input_tokens_details") or {}).get("cached_tokens") or 0,
+            )
+        model = data.get("model", self.model_id)
+        if answer.get("type") != "choice":  # a refusal, or an answer of another type
+            return ChoiceResult(choice=None, probabilities={}, confidence=None, model=model, usage=usage, raw=data)
+        probs = {str(k): float(v) for k, v in (answer.get("probabilities") or {}).items()}
+        return ChoiceResult(
+            choice=answer.get("choice"), probabilities=probs, confidence=answer.get("confidence"),
+            model=model, usage=usage, raw=data,
         )

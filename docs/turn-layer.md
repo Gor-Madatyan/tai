@@ -1,24 +1,27 @@
 # The turn layer
 
-A turn is one agent speaking once in one step. Every LLM call in a run, apart from bootstrap, is a turn. The turn layer is therefore where most of the cost, latency and quality of the harness is decided.
+A turn is one agent speaking once in one step. Every LLM call in a run, apart from bootstrap and the routing model, is a turn. The turn layer is therefore where most of the cost, latency and quality of the harness is decided.
 
 ```
-run_turn(agent, phase, step)
-  ├─ step_spec(phase, step, agent)        which task / payload / needs   (schema.py)
-  ├─ state.check_caps(...)                CapReached before any call     (state.py)
-  ├─ message_model(spec) → strict_json_schema(...)                       (schema.py)
-  ├─ messages = [system: agent.system_prompt,
-  │              user:   build_user_message(...)]                        (context.py)
+run_turn(agent, phase, step, ask=, rules=, extra=, question=)
+  ├─ step_spec(phase, step, agent)        task / payload / envelope       (schema.py)
+  ├─ state.check_caps(...)                CapReached before any call      (state.py)
+  ├─ message_model(spec, ask) → strict_json_schema(...)                   (schema.py)
   ├─ n = state.start_turn(); count_turn(...)
+  ├─ pool = state.pools[agent] (or a new one)
+  ├─ text, delivered = turn_message(...)  from the agent's inbox          (context.py)
+  ├─ base = [system, first message, *pool, user: text]
   └─ up to 3 attempts:
-       chat.complete(ChatRequest(messages, temp 0.3, max_tokens=budget,
-                                 reasoning_effort, json_schema))
-       ├─ InferenceError (not auth)    → record error, next attempt (same messages)
-       ├─ finish_reason == "length"    → budget = min(2×budget, 32000), next attempt
-       ├─ _check: JSON? pydantic? state.check_message?
-       │     problems → messages[:2] + [assistant: reply, user: "fix these"], next attempt
-       └─ ok → state.apply_turn(...) → record.status = ok
-     state.turns.append(record); state.save(run_dir)
+       chat.complete(ChatRequest(base or a temporary copy, temp 0.3, max_tokens=budget,
+                                 reasoning_effort, json_schema,
+                                 session_id="<run_id>:<agent>", prompt_cache=True))
+       ├─ InferenceError (not auth)    → record error, next attempt
+       ├─ finish_reason == "length"    → budget = min(2×budget, 32000), next attempt on base
+       ├─ _check: JSON? pydantic? state.check_message(rules)?
+       │     problems → base + [assistant: bad reply, user: "fix these"], next attempt
+       └─ ok → state.apply_turn(...) → pool += [user: text, assistant: applied reply]
+                                      → deliver(): drop delivered inbox items
+     state.turns.append(record)
      failed → raise TurnFailed
 ```
 
@@ -26,85 +29,77 @@ Code: [run/turn.py](../src/tai/run/turn.py), [run/schema.py](../src/tai/run/sche
 
 ## Steps
 
-[`STEPS`](../src/tai/run/schema.py#L174) is the single table of what an agent is asked to do. Each `StepSpec` has a phase, a step, a role (`chair`, `critic` or `expert`), the **task text** that goes into the prompt, an optional payload, and whether `needs` (questions to other agents) is allowed.
+[`STEPS`](../src/tai/run/schema.py) is the single table of what an agent is asked to do. Each `StepSpec` has:
 
-| Phase / step | Role | Payload | `needs` |
-|--------------|------|---------|---------|
-| intake / normalize | chair | `brief: Brief` | no |
-| screen / checks | expert | `screen_check: ScreenCheck` | yes |
-| screen / critic_confirm | critic | `fail_reviews: list[FailReview]` | no |
-| debate / openings | expert | `position: Position` | yes |
-| debate / openings | critic | none | yes |
-| debate / rounds | expert | `position: Position` | yes |
-| debate / rounds | critic | none | yes |
-| debate / votes | expert | `vote: VoteIn` | no |
-| verdict / explain | chair | `explanation: Explanation` | no |
-| plan / drafts | expert | `section: Section` | yes |
-| plan / critic_review | critic | none | no |
-| plan / revise | expert | `section: Section` | yes |
-| plan / assemble | chair | `plan: PlanOutline` | no |
-| (any) / answer | expert or critic | `answer: Answer` | no |
+- a phase (`None` for steps valid in any phase: `open`, `moderate`, `answer`);
+- a step name and a role (`chair`, `critic` or `expert`);
+- the **task text** that goes into the turn message;
+- an optional payload;
+- an **envelope** kind.
 
-Roles come from the agent id: `chair` → chair, `critic` → critic, anything else → expert. The chair can never be asked a question.
+| Phase | Step | Role | Payload |
+|---|---|---|---|
+| intake | `normalize` | chair | `brief` |
+| any | `open` | chair | `phase_opening {openings[{agent, text, issue_ids, number_ids}]}` |
+| any | `moderate` | chair | `moderation {notes[], assignments[], issue_updates[], route, next}` |
+| screen | `checks` | expert | `screen_check {result, checks[]}` |
+| screen | `critic_review` | critic | `fail_reviews[{agent, confirmed, reason}]` |
+| debate | `openings`, `rounds` | expert | `position {leaning, reasoning}` |
+| debate | `review` | critic | none |
+| verdict | `critic_final` | critic | `final_opinion {label, reasons[]}` |
+| verdict | `final_question` | chair | `final_question {question \| null}` |
+| verdict | `final_answer` | expert | `final_answer {text, leaning}` |
+| verdict | `decide` | chair | `decision {label, reasons[], conditions[], open_questions[], positions[]}` |
+| verdict | `explain` | chair | `explanation` (only after a confirmed screen fail) |
+| plan | `drafts`, `revise` | expert | `section` |
+| plan | `critic_review`, `critic_rereview` | critic | none |
+| plan | `assemble` | chair | `plan {summary, section_order[], milestones[], open_points[]}` |
+| any | `answer` | expert or critic | `answer {question_id, text}` |
 
 ## The message schema
 
-[`message_model(spec)`](../src/tai/run/schema.py#L287) builds a pydantic model per (phase, step, role) and caches it. It combines:
+**The envelope of experts and the critic:**
 
-- **the envelope**, present in every turn:
-  - `summary`: 2–4 sentences
-  - `claims[] {text, number_ids[]}`
-  - `numbers[] {id, label, value, unit, kind, source}`
-  - `issues_opened[] {title, detail, severity, against_agent}`
-  - `issues_resolved[] {issue_id, note}`
-- `needs[] {agent, question}`, when the step allows it
-- the step's payload, under its key
+- `summary`;
+- `claims[{text, number_ids}]`;
+- `numbers[{id, label, value, unit, kind, source}]`;
+- `issues_opened[{title, detail, severity}]`. The critic's issues also have `against_agent`; experts know no other agents, so theirs cannot.
+- `issue_updates[{issue_id, status, note}]`;
+- `ask_chair: str | null`, only when the turn allows a question (the `ask` flag).
 
-[`strict_json_schema`](../src/tai/run/schema.py#L300) converts the model to the shape strict structured output wants. It inlines `$ref`s, marks every property required, sets `additionalProperties: false`, and drops `title` and `default` keywords. It keeps *properties* that happen to be called `title`. The bug that broke issue titles in the first smoke runs came from dropping those properties.
+**The chair's envelope** is `summary` alone, plus `numbers` at intake for the input's figures. The chair adds no facts, so its work is all in the payload.
 
-The pydantic field descriptions travel inside the schema, so **the field descriptions are prompt text**. Severity semantics are an example: `blocking` means "the idea cannot be judged valid while this stands". So is the `fail` rule for screen checks, and the rule for who may be asked in `needs`. Changing a description changes what the model does.
+`message_model(spec, ask)` builds one pydantic model per step and flag. `strict_json_schema` turns it into the strict shape structured output wants: references inlined, every property required, no extra properties.
 
-Number semantics are set by `NumberIn`. `value` is null only for `missing`. `source` depends on the kind:
+## Pools and the turn message
 
-- `fact`: a file path and row, or `input` for the idea text
-- `inference`: the derivation, naming the number ids used
-- `assumption`: why this value
-- `missing`: what data or test would give it
-
-## The prompt
-
-**System message:** the agent's `system_prompt` from the roster, verbatim, the same for every turn of that agent.
-
-**User message:** [`build_user_message`](../src/tai/run/context.py#L43) produces, in this order:
+Every agent has one **pool** for the whole run (`state.pools[agent]`). The chat sent to the model is:
 
 ```
-# Your turn
-Phase: `<phase>`: <phase purpose>
-Step: `<step>`. You are `<id>` (<name>).
-## Task                     ← StepSpec.task
-[Request Rn from `x`: > question]        (answer turns)
-[extra]                     ← phase-runner text: round number, computed verdict, section list...
-## The idea                 ← raw idea text, verbatim
-## Brief (from intake)      ← brief JSON
-## Documents                ← documents_for(agent): own sources; critic = union of phase experts' sources
-## Run state
-### Agents                  ← every agent id + role
-### Number ledger           ← EVERY ledger number, one line each
-### Open issues             ← every open issue with full detail
-### Resolved issues         ← every resolved issue with its last note
-### Answered requests       ← pointers to the answer turns
-### Earlier turns           ← EVERY ok turn so far: summary, claims, payload JSON
-## Rules                    ← RULES: JSON only, English, no invention, label numbers, stay in your area, contact no one
+system     the agent's system prompt (roster)
+user       first message (context.first_message)
+user       turn input        ┐  one pair per accepted turn (Pool.messages)
+assistant  applied reply     ┘
+user       this turn's input (context.turn_message)
 ```
 
-Every earlier turn is shown with its summary, its claims (with number ids) and every payload key, as JSON. The numbers, issues, needs and brief are left out of the turn blocks, because they appear in the sections above.
+- **The first message** is built from the pack and the state. It has five parts:
+  1. `# Documents`: every pack file except `pack.yaml`, as `<file path>` blocks;
+  2. `# Rules`;
+  3. `# How this works`: a role-specific note. Experts are told they work with the chair only;
+  4. `# Your primary files`: the agent's `sources`, and for the chair and the critic `# The team`;
+  5. `# The idea`, and `# Brief` if intake had finished when the pool started.
 
-Things to notice:
-
-- **The prompt is append-only and complete.** Nothing is summarised or windowed. A turn late in the plan phase carries all ~50 earlier turns. See the [measured breakdown](current-state.md#what-a-late-prompt-is-made-of): earlier turns are 60–73% of a 60–75K-token prompt.
-- **The text that changes per turn is at the top.** The phase, step, agent and task come first, and the large stable blocks (idea, documents) follow. Prefix caching at the provider can therefore cover only the system prompt. See [harness-optimization.md](harness-optimization.md).
-- **The critic sees the most documents.** In debate and plan it gets the union of all experts' sources, which is every data file for this pack.
-- **Agents never see raw replies of other agents**, only the processed `message` (with ledger and issue ids) as rendered here.
+  It isn't stored, because code rebuilds it. `Pool.with_brief` records whether it included the brief.
+- **The turn message** starts with `# Turn tNNN: phase ..., step .... You are ....` and a phase line. Experts get a short phase text that names no other agents; the chair and the critic get the phase purpose. Then come the task, any `extra` and, for an answer turn, the question. After that, the agent's **inbox**:
+  - `## From the chair`: each note, followed by `Issues cited` and `Numbers cited`, which code renders word for word from the state;
+  - `## Answer to your question Qn (from the chair)`: the answer text, word for word;
+  - `## Notices`: for example, a question that could not be answered;
+  - `## Issue changes since your last turn`: experts only. These are issues about the expert's work or opened by it that are new or changed status;
+  - `## Turns since your last turn`: the chair and the critic only. It shows every other agent's applied turn in compact form: summary, claims, numbers, issues, updates, question, payload. For the critic, a chair turn's notes addressed to the critic are left out, because they arrive as notes.
+- **Experts never see another agent's id.** In everything code inserts for an expert (notes, issue texts, number labels and sources, questions), other agents' ids are replaced by "another area" (`context.scrub`). A chair note to an expert that names another agent is rejected (see below).
+- **Inbox items** are removed only when the turn succeeds (`deliver`). A failed turn leaves them for the agent's next turn.
+- **Pools only grow.** The stored reply is the applied reply (ledger ids, issue ids) as compact JSON, so later turns cite correctly. Nothing earlier is ever edited, which keeps the provider's prompt cache valid.
 
 ## Checking a reply
 
@@ -112,22 +107,40 @@ Things to notice:
 
 1. `json.loads`
 2. `model_cls.model_validate`: the schema, enforced locally. Not every model honours strict schemas, so this matters.
-3. [`state.check_message`](../src/tai/run/state.py#L169): the rules the schema cannot express
+3. [`state.check_message`](../src/tai/run/state.py) with the turn's `TurnRules`. The orchestrator sets these per turn: phase members, the question to route and its allowed targets, the experts that may be skipped, whether `end_phase` is allowed, whether the critic can be called, the question being answered, the failing screeners, the debaters who need a position, and the agents with a plan section.
 
 `check_message` rejects:
 
-- duplicate local number ids
-- `value: null` without kind `missing`, or a value with kind `missing`
-- an empty `source`
-- any `number_ids` entry that is neither a local id nor a ledger id
-- `issues_resolved` naming an issue id that does not exist (resolving an already resolved issue is allowed, because a concurrent turn may have closed it first)
-- `against_agent` that is not a roster id
-- `needs` aimed at a non-agent, at yourself, or at `chair`
-- a vote citing an issue that is not open and blocking
-- `screen_check.result == fail` without a failing check
-- an `answer.request_id` that is not the request being answered
+- **numbers:** duplicate local number ids; `value: null` without kind `missing`, or a value with kind `missing`; an empty `source`; any `number_ids` entry that is neither a local id nor a ledger id;
+- **issue references:** any `issue_ids` entry that is not an issue id; the critic's `against_agent` that is not an expert or the critic;
+- **issue updates against the status rules:**
 
-There are two cosmetic safety nets that fix rather than reject: `IssueIn.fill_title` derives a missing issue title from the detail, and `apply_token_floors` at bootstrap raises small token budgets.
+  | Who | May set |
+  |---|---|
+  | expert | `answered`, `data_gap`, and `resolved` only on an issue it opened; never on a resolved issue |
+  | critic | `resolved`, `data_gap`, and `open` (reopen) on an `answered` or `data_gap` issue |
+  | chair | `data_gap`, in moderation |
+
+- **`phase_opening`:** an opening list that is not exactly one per phase member other than the chair;
+- **`moderation`:**
+  - a note to a non-member;
+  - a note to an expert that names another agent;
+  - an assignment to a non-member or of an unknown issue;
+  - a missing or invalid `route` when a question waits: the target must be an allowed target, or `chair` with an answer;
+  - `skip_agent` naming an agent that cannot be skipped (the critic never can);
+  - `end_phase` while it is not allowed (the reason is sent back);
+  - `call_critic` when the critic cannot be called;
+- **`screen_check`:** `result == fail` without a failing check;
+- **`fail_reviews`:** a list that is not exactly one review per failing screener;
+- **`answer`:** a `question_id` that is not the question being answered;
+- **`decision`:**
+  - positions that are not exactly one per debater;
+  - `valid` while a blocking issue is `open`;
+  - `conditional` without a condition;
+  - `not_valid` without a reason that cites an issue or a number;
+- **`plan`:** a `section_order` that names an agent without a section, or names none.
+
+There are two cosmetic safety nets that fix rather than reject: `fill_title` derives a missing issue title from the detail, and `apply_token_floors` at bootstrap raises small token budgets.
 
 ## Retries
 
@@ -135,28 +148,43 @@ There are two cosmetic safety nets that fix rather than reject: `IssueIn.fill_ti
 |-----------------------|--------------|
 | `InferenceAuthError` | Raised at once. It ends the run. |
 | Other `InferenceError` (after the provider's own 3 HTTP retries) | Same messages, same budget |
-| Cut off (`finish_reason == "length"`) | Same messages, budget doubled (capped at 32 000) |
-| JSON, schema or state problems | Conversation becomes `[system, user, assistant: bad reply, user: "rejected, fix: ..."]`. Only the latest rejection is kept. |
+| Cut off (`finish_reason == "length"`) | The base messages, budget doubled (capped at 32 000) |
+| JSON, schema or state problems | A **temporary copy**: base + `[assistant: bad reply, user: "rejected, fix: ..."]`. Only the latest rejection is kept. The pool is not touched. |
 
-After 3 attempts the turn is recorded with status `failed` and `TurnFailed` is raised. The orchestrator logs an event and skips the turn. Every attempt resends the full prompt, and token usage is summed over attempts in `TurnRecord.usage`. Rejected raw replies are kept, truncated to 20K characters, in `TurnRecord.rejected` for audit.
+After 3 attempts the turn is recorded with status `failed` and `TurnFailed` is raised. Token usage, including cached and cache-write tokens, is summed over attempts in `TurnRecord.usage`. Rejected raw replies are kept, truncated to 20K characters, in `TurnRecord.rejected` for audit. They never enter a pool.
 
 ## Applying a reply
 
-[`state.apply_turn`](../src/tai/run/state.py#L212) folds a reply into the run state:
+[`state.apply_turn`](../src/tai/run/state.py) folds a reply into the run state:
 
-- **Numbers.** Local ids are renamed to `t<NNN>.<local>` everywhere in the message, including inside every `number_ids`. They are then added to the ledger with `by_agent` and `turn`. Numbers are never merged: two agents stating the same figure produce two entries.
-- **Issues opened.** Each gets id `I<k>` (k = count + 1), `opened_by`, and a history event. Issues have no phase field; they live for the whole run.
-- **Issues resolved.** Status becomes `resolved` and a history event with the note is added. An issue that is already resolved is skipped.
-- **Needs.** Each question becomes `AgentRequest R<k>` with `depth`, which is 1, or the answered request's depth + 1. A request deeper than `max_request_depth` is stored as `dropped`.
-- **Answers.** The answered request becomes `answered`, with `answer_turn`.
+- **Numbers.** Local ids are renamed to `t<NNN>.<local>` everywhere in the message, including inside every `number_ids`. They are then added to the ledger with `by_agent` and `turn`. Numbers are never merged.
+- **Issues opened** get id `I<k>`, the `phase`, `opened_by`, `against_agent` (critic only; the chair assigns the rest) and a history event.
+- **Issue updates** change the status and add a history event.
+- **`phase_opening` and `moderation` notes** go to the addressed agents' inboxes. Moderation `assignments` set `against_agent`, and its `issue_updates` mark data gaps.
+- **Inboxes.** The turn goes into the chair's inbox, unless the chair took it. It also goes into the critic's inbox, unless the critic took it or it is the intake turn.
+- **`ask_chair`.** An empty string becomes `null`. The orchestrator turns a question into a `Question` (see [run-lifecycle.md](run-lifecycle.md)).
 - **Brief.** `state.brief` is set.
 
-The processed message (renamed ids, issue ids filled in, needs replaced by request ids) is stored as `TurnRecord.message`. That is what later turns see.
+The processed message is stored as `TurnRecord.message`, and as the assistant message in the pool.
 
-Turn numbers come from `state.start_turn()` when a turn **starts**, not from `len(turns)`. Concurrent turns would otherwise share a number and collide in the ledger (`t004.n1`). Turns are appended to `state.turns` when they **finish**, so `turns` is in finish order and `n` is in start order.
+Turn numbers come from `state.start_turn()` when a turn **starts**. Concurrent screen checks (`screen.parallel`) would otherwise share a number and collide in the ledger.
+
+## Caching
+
+Every request carries `session_id = "<run_id>:<agent>"`, so OpenRouter keeps the pool's conversation on one upstream provider (sticky routing). We never set `provider.order`, because a manual provider order turns sticky routing off. For Anthropic models, `prompt_cache` adds the top-level `cache_control: {type: ephemeral}`, which moves the breakpoint forward as the pool grows. `Usage` reports `cached_tokens` and `cache_write_tokens` from `usage.prompt_tokens_details`. See [speaking-model.md](speaking-model.md#caching).
 
 ## State on disk
 
-`state.json` is the whole `RunState`: the idea, the brief, the ledger, issues with their history, requests, the turns (each with its full processed message, errors, rejected replies and usage), turn counts, status, error, events, screen fails, votes, verdict and the list of output files. It is rewritten after every turn. In the smoke runs it reaches about 0.5 MB per full run.
+`state.json` holds the whole `RunState`:
 
-`state.json` contains the idea text and the agents' quotes from `data/`, so it is **confidential** in the same way `data/` is. See CLAUDE.md and [handoff.md](handoff.md) before committing any `outputs/<run_id>/`.
+- the idea and the brief;
+- the ledger, and the issues with their history;
+- the questions, with their routing log;
+- the turns, each with its processed message, errors, rejected replies and usage;
+- the pools (without the system prompt and the first message), the inboxes and the skipped experts;
+- the turn counts, status, error and events;
+- the screen fails, the critic's final opinion, the final question, the verdict, and the list of output files.
+
+It is written once, when the run ends or fails.
+
+`state.json` contains the idea text, the agents' quotes from `data/` and every pool, so it is **confidential** in the same way `data/` is. See CLAUDE.md and [handoff.md](handoff.md) before committing any `outputs/<run_id>/`.

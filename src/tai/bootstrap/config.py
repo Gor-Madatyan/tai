@@ -5,7 +5,8 @@ AGENT_MODEL_PROFILE   Picks a catalog by profile: prod (default) = config/model_
                       otherwise config/model_catalog.<profile>.yaml (dev, smoke).
 AGENT_MODEL_CATALOG   Explicit path to the model catalog YAML. Wins over AGENT_MODEL_PROFILE.
 
-The catalog has no fixed schema. Code reads only the ids under `models:` (the allowlist) and the
+The catalog has no fixed schema. Code reads only the ids under `models:` (the allowlist), each
+model's optional `context_tokens` (the chair and the critic need at least 128K) and the
 optional `max_agents_per_model:` mapping (model id -> hard cap on agents using it).
 The creator gets the whole file word for word: per-model notes, rules, default mappings and
 fallback chains, so you can extend the catalog without code changes.
@@ -43,6 +44,7 @@ class ModelCatalog:
     text: str  # the file as written, shown to the creator
     model_ids: tuple[str, ...]
     max_agents_per_model: dict[str, int] = field(default_factory=dict)
+    context_tokens: dict[str, int] = field(default_factory=dict)  # model id -> context window, where given
 
     @classmethod
     def parse(cls, text: str) -> "ModelCatalog":
@@ -62,7 +64,15 @@ class ModelCatalog:
             raise BootstrapConfigError(
                 "model catalog `max_agents_per_model:` must map catalog model ids to integers >= 0"
             )
-        return cls(text=text, model_ids=tuple(models), max_agents_per_model=dict(caps))
+        context: dict[str, int] = {}
+        for model_id, notes in models.items():
+            value = notes.get("context_tokens") if isinstance(notes, dict) else None
+            if value is None:
+                continue
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                raise BootstrapConfigError(f"model catalog: `context_tokens` of {model_id} must be a positive integer")
+            context[model_id] = value
+        return cls(text=text, model_ids=tuple(models), max_agents_per_model=dict(caps), context_tokens=context)
 
     @classmethod
     def load(cls, path: str | Path) -> "ModelCatalog":

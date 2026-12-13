@@ -144,7 +144,8 @@ rules:
   - default: pick the cheapest tier that fits the role's kind of work; escalate one tier only for a contested blocking issue
   - strong_calls_budget: at most 2 strong-tier (sol) agents per input unless the input is flagged ambiguous; fewer is better
   - cost_awareness: sol costs ~50-100x deepseek per token; qwen4-max and hydrogen cost ~20-75x. Justify every non-cheap assignment
-  - never send the full pack to every agent; roles pull docs via tools
+  - every agent gets all pack documents once, in the first message of its conversation; no agent has tools
+  - the chair and the critic read every turn of a run, so their prompts grow the largest (past 100K tokens in a long debate); weigh prompt-size surcharges for them
   - set reasoning effort and max_tokens per role explicitly
   - code fallback: unknown id or rule violation -> use default_mapping; model call failure -> next model in fallback chain
 

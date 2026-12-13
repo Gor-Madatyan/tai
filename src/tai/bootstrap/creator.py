@@ -6,8 +6,10 @@ On a failed check the errors go back to the creator, up to MAX_ATTEMPTS calls in
 An empty or cut-off completion (e.g. a reasoning runaway) is retried fresh with a new seed.
 Agent max_tokens below the floor for their reasoning effort are raised in code, not rejected.
 
-The creator also tags every expert with the phases it takes part in (screen, debate, plan); code
-checks the per-phase counts and then sets the fixed phases of the built-in chair and critic.
+The creator also tags every expert with the phases it takes part in (screen, debate, plan) and
+gives the order in which the experts speak in each of them; code checks the per-phase counts and
+the orders, then sets the fixed phases of the built-in chair and critic. Code also checks that
+the chair's and the critic's models have a context window of at least 128K tokens.
 """
 
 import json
@@ -20,6 +22,7 @@ from tai.bootstrap.config import BootstrapConfig
 from tai.bootstrap.roster import (
     MAX_MAX_TOKENS,
     MAX_TOKENS_FLOOR_BY_EFFORT,
+    MIN_BUILTIN_CONTEXT_TOKENS,
     MIN_MAX_TOKENS,
     REASONING_EFFORTS,
     SLUG,
@@ -30,6 +33,8 @@ from tai.bootstrap.roster import (
 from tai.inference import ChatRequest, InferenceProvider, InferenceResponseError, JsonSchema, Message
 from tai.orchestrator.phases import (
     BUILTIN_IDS,
+    CHAIR_ID,
+    CRITIC_ID,
     BUILTIN_PHASES,
     PHASES,
     TAGGABLE_PHASES,
@@ -49,11 +54,21 @@ CREATOR_MAX_TOKENS = 32_000
 CREATOR_SYSTEM = """\
 You design a team of AI expert agents. The team will judge product ideas for one domain and \
 produce a verdict and a plan. A deterministic orchestrator (code, not an LLM) runs every idea \
-through fixed phases. In each phase it calls only the agents taking part in it, with your system \
-prompt as the system message and a user message that names the phase, the step and the answer \
-structure. Agents have no tools and do not get the whole pack: for each turn the orchestrator \
-puts the pack documents listed as the agent's sources into the user message, along with the \
-shared run state (the idea brief, open issues, the number ledger).
+through fixed phases, one agent turn at a time. Agents have no tools. Each agent has one \
+conversation for the whole run: your system prompt, then a first message with ALL the pack \
+documents (with the agent's own primary files named), the rules and the idea; then one message \
+per turn with the task and what the chair passed on to it.
+
+How the team talks:
+- The `chair` runs the process. It opens every phase with a note for each member, and after \
+every turn it moderates: it tells each agent what concerns it, assigns issues, routes questions, \
+calls the critic, skips experts that have said enough, and ends a phase when no blocking issue \
+is open. At the end of the debate the chair decides the verdict (there are no votes) and states \
+each expert's final position.
+- Experts know only the chair. An expert does not know that other experts or the critic exist; \
+it sees the documents, its own turns and what the chair sends it. When it needs something from \
+outside its area, it asks the chair, who finds an answer.
+- The `critic` sees every turn and knows the whole team.
 
 The phases, in order:
 PHASES_TABLE
@@ -64,24 +79,27 @@ Design the team:
 - Each agent has one clear area of expertise that matters for judging ideas in this domain \
 (for example technical feasibility, raw material, equipment and process, market and pricing, \
 regulation, unit economics). Avoid overlap. Leave no important area uncovered.
-- The team always includes the agent with id `chair` (listed under required agents). It runs \
-the process but does not vote and adds no facts of its own: it writes the structured brief at \
-intake, explains the verdict that code computed from the votes, and assembles the plan from the \
-experts' sections. Its system prompt must say all of this.
+- The team always includes the agent with id `chair` (listed under required agents). It adds \
+no facts of its own: it writes the structured brief at intake, moderates every phase as \
+described above, decides the verdict from the record (valid, conditional or not_valid; \
+conditional only for concrete conditions the team could meet, not for missing data alone), and \
+assembles the plan from the experts' sections. Its system prompt must say all of this, and that \
+it must never name one expert to another.
 - The team always includes the agent with id `critic` (it is listed under required agents). \
-It does not judge the idea itself; it reviews the other agents' outputs and finds weak \
+It does not judge the idea itself; it reviews every other agent's turns and finds weak \
 assumptions, missing data, unsourced or mislabelled numbers, contradictions between agents and \
-unsupported conclusions. Its system prompt must say that it receives the other agents' outputs \
-and must attribute each problem to the agent it comes from. Follow any catalog rules about the \
-critic's model.
+unsupported conclusions, attributing each problem to the agent it comes from; at the end of the \
+debate it gives its final opinion on the verdict. Follow any catalog rules about the critic's model.
 - `phases`: tag every agent other than `chair` and `critic` (the experts) with the phases it \
 takes part in, from: TAGGABLE. Code sets the phases of `chair` and `critic`; give them an \
 empty list. Every expert needs at least one phase and must meet each phase's limits above. \
 Screeners are the experts whose area holds the hard constraints that can sink an idea outright \
 (for example raw-material properties or mandatory regulation). Debaters are the experts whose \
-judgement the verdict depends on; they vote. Planners are the experts who own a section of a \
-build plan. One expert can be in several phases. Each expert's system prompt should mention \
-the phases it takes part in.
+judgement the verdict depends on. Planners are the experts who own a section of a build plan. \
+One expert can be in several phases.
+- `order`: for each of TAGGABLE, the ids of exactly the experts tagged into that phase, each \
+once, in the order they should speak. Put first the experts whose findings the others build on \
+(for example raw material and process before unit economics, which uses their figures).
 - `id` is a short snake_case slug, unique in the team.
 - `model` must be an id from the catalog's `models:` section, verbatim. Follow the catalog: \
 its per-model notes, prices and every rule in it. Decide the roles first, from what this \
@@ -89,23 +107,29 @@ domain needs, then pick each role's model by the kind of work it does: start fro
 cheapest model whose strengths fit and whose weaknesses and avoid_for do not apply. \
 Use a default-mapping entry only when the role really does that job; a similar name in \
 another domain is not a match. Assign the strongest tier only when the catalog's \
-escalation criteria are met, and fewer strong agents is better. In `model_rationale`, name \
-the kind of work, why no cheaper model fits, and (for the strongest tier) which escalation \
-criteria hold.
+escalation criteria are met, and fewer strong agents is better. The chair and the critic read \
+every turn of a run, so their prompts grow the largest; their models need at least \
+MIN_CONTEXT tokens of context. In `model_rationale`, name the kind of work, why no cheaper \
+model fits, and (for the strongest tier) which escalation criteria hold.
 - Set `max_tokens` (MIN_TOKENS to MAX_TOKENS) and `reasoning_effort` (low, medium or high) \
 per agent, sized to its work and model; respect any catalog notes on verbosity or limits. \
 Reasoning tokens count toward `max_tokens`, so the budget must cover thinking plus the answer: \
 at least FLOOR_LOW for low, FLOOR_MEDIUM for medium and FLOOR_HIGH for high effort.
-- Each system prompt should name the pack documents the agent relies on for its role (use the paths given in the required roles' descriptions) and tell it to rely only on the documents and state provided in the user message.
 
 Each `system_prompt` must stand on its own (the agent sees nothing else from you) and must:
-- set the agent's role, scope, and what is out of scope (so it defers to the other agents),
-- name the domain facts, constraints and data from the pack that the agent should rely on,
+- set the agent's role and scope explicitly, and tell it to leave everything outside that \
+scope alone; for an expert, do this WITHOUT naming other agents or saying that other experts \
+exist (say "outside your area", not "the market analyst covers this"),
+- name the pack documents that are the agent's primary files (the paths given in the required \
+roles' descriptions), and the domain facts, constraints and data it should rely on; it gets \
+every document, but should use the others only as background,
+- for an expert, say that it works with the chair only, and asks the chair when it needs \
+something outside its area,
 - require that every number the agent states carries value, unit, kind and source, \
 where kind is one of: fact (from the provided data, with the source cited), inference \
 (derived, with the derivation stated), assumption (stated as such) or missing (needed but not available),
 - forbid inventing facts, suppliers or figures, and forbid contacting any company or supplier,
-- tell the agent to answer in the structure the orchestrator asks for in the user message.
+- tell the agent to answer in the structure the orchestrator asks for in each turn message.
 Write the prompts in English, concise but complete (roughly 150 to 400 words each).
 """
 for _k, _v in {
@@ -116,6 +140,7 @@ for _k, _v in {
     "FLOOR_HIGH": MAX_TOKENS_FLOOR_BY_EFFORT["high"],
     "PHASES_TABLE": describe_phases_for_creator(),
     "TAGGABLE": ", ".join(f"`{p}`" for p in TAGGABLE_PHASES),
+    "MIN_CONTEXT": f"{MIN_BUILTIN_CONTEXT_TOKENS:,}",
 }.items():
     CREATOR_SYSTEM = CREATOR_SYSTEM.replace(_k, str(_v))
 
@@ -144,13 +169,21 @@ def roster_schema(config: BootstrapConfig) -> dict[str, Any]:
         ],
         "additionalProperties": False,
     }
+    order = {
+        "type": "object",
+        "description": "per phase: the ids of exactly the experts tagged into it, in speaking order",
+        "properties": {str(p): {"type": "array", "items": {"type": "string"}} for p in TAGGABLE_PHASES},
+        "required": [str(p) for p in TAGGABLE_PHASES],
+        "additionalProperties": False,
+    }
     return {
         "type": "object",
         "properties": {
             "team_rationale": {"type": "string", "description": "why this set of agents covers the domain"},
             "agents": {"type": "array", "items": agent},
+            "order": order,
         },
-        "required": ["team_rationale", "agents"],
+        "required": ["team_rationale", "agents", "order"],
         "additionalProperties": False,
     }
 
@@ -160,7 +193,7 @@ def _user_message(config: BootstrapConfig, files: dict[str, str], hints: TeamHin
         required = "\n".join(
             f"- id `{r.id}`: {r.description}"
             + (f" [phases fixed by the pack: {', '.join(r.phases)}; return exactly these]" if r.phases else "")
-            + (f" [documents it gets in every turn: {', '.join(r.sources)}]" if r.sources else "")
+            + (f" [its primary files: {', '.join(r.sources)}]" if r.sources else "")
             for r in hints.required_roles
         )
     else:
@@ -176,7 +209,7 @@ def _user_message(config: BootstrapConfig, files: dict[str, str], hints: TeamHin
 - Number of agents: between {hints.min_agents} and {hints.max_agents}, inclusive.
 - Agents that must exist, with exactly these ids:
 {required}
-- Documents every agent gets in every turn: {", ".join(hints.shared_sources) or "(none)"}
+- Primary files of every agent (all agents get all documents): {", ".join(hints.shared_sources) or "(none)"}
 - Extra instructions from the pack author: {hints.instructions.strip() or "(none)"}
 
 ## Domain pack
@@ -222,6 +255,44 @@ def validate_roster(data: Any, config: BootstrapConfig, hints: TeamHints) -> lis
     if missing:
         errors.append(f"required agent ids are missing: {missing}")
     errors += _phase_errors(agents, hints.pinned_phases())
+    errors += _order_errors(data.get("order"), agents, hints.pinned_phases())
+    for a in agents:
+        if isinstance(a, dict) and a.get("id") in (CHAIR_ID, CRITIC_ID) and a.get("model") in allowed:
+            ctx = config.catalog.context_tokens.get(a["model"])
+            if ctx is None:
+                errors.append(f"agent {a['id']!r}: the catalog gives no context_tokens for {a['model']}; pick a model that states it")
+            elif ctx < MIN_BUILTIN_CONTEXT_TOKENS:
+                errors.append(
+                    f"agent {a['id']!r} uses {a['model']} with {ctx} context tokens; the chair and the critic "
+                    f"need at least {MIN_BUILTIN_CONTEXT_TOKENS}"
+                )
+    return errors
+
+
+def _tagged(agents: list[Any], pinned: dict[str, list[PhaseId]]) -> dict[str, list[str]]:
+    """Taggable phase -> experts tagged into it (pack-pinned tags win over the creator's)."""
+    tagged: dict[str, list[str]] = {str(p): [] for p in TAGGABLE_PHASES}
+    for a in agents:
+        if not isinstance(a, dict) or a.get("id") in BUILTIN_IDS:
+            continue
+        phases = [str(ph) for ph in pinned[a["id"]]] if a.get("id") in pinned else a.get("phases")
+        for ph in set(phases or []) if isinstance(phases, list) else ():
+            if ph in tagged:
+                tagged[ph].append(a.get("id"))
+    return tagged
+
+
+def _order_errors(order: Any, agents: list[Any], pinned: dict[str, list[PhaseId]]) -> list[str]:
+    if not isinstance(order, dict):
+        return ["`order` must be an object with one list per phase: " + ", ".join(str(p) for p in TAGGABLE_PHASES)]
+    errors = []
+    for phase, experts in _tagged(agents, pinned).items():
+        got = order.get(phase)
+        if not isinstance(got, list) or sorted(map(str, got)) != sorted(experts):
+            errors.append(
+                f"order.{phase} must list exactly the experts tagged into `{phase}`, each once: "
+                f"{sorted(experts)}; you gave {got}"
+            )
     return errors
 
 
@@ -326,6 +397,7 @@ async def create_roster(
                 return Roster(
                     creator_model=resp.model,
                     team_rationale=data["team_rationale"],
+                    order={PhaseId(p): list(ids) for p, ids in data["order"].items()},
                     agents=assign_phases(
                         apply_token_floors([AgentSpec.model_validate(a) for a in data["agents"]]),
                         hints.pinned_phases(),

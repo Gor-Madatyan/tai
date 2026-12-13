@@ -39,6 +39,9 @@ def create_app(
     app.state.bootstrap_config = None
     # Global state: background tasks of runs in flight (kept so they are not garbage-collected).
     app.state.runs = set()
+    # Global state: run_id -> RunState of runs in flight. A run writes state.json only when it
+    # ends, so GET /runs/{id} reads a running run from here.
+    app.state.live_runs = {}
     app.include_router(pack.router)
     app.include_router(runs.router)
     return app

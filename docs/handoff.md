@@ -2,23 +2,25 @@
 
 Status as of 13.12.2026. Deadline 16.12; we aim for 15.12.
 
-This handoff replaces the previous one (in git history: `0ff5c39:docs/handoff.md`). It is written for whoever implements the next change. It says what exists now, what was decided, and what to build, file by file. **Nothing below is implemented yet.** The other `docs/` pages still describe the current code (as of `4db158a`) and stay true until the code changes.
+This handoff replaces the previous one (in git history: `0ff5c39:docs/handoff.md`). It is written for whoever works on the system next. **The new speaking model is built** on branch `speaking-model` and passes the offline tests. It has **not yet run against real models**: that is the next step, and it needs the user's approval (paid API calls).
 
-Before you start, read [CLAUDE.md](../CLAUDE.md) for the hard rules and [run-lifecycle.md](run-lifecycle.md) and [turn-layer.md](turn-layer.md) for how runs work today.
+Read [CLAUDE.md](../CLAUDE.md) for the hard rules, then [speaking-model.md](speaking-model.md) for the design, and [run-lifecycle.md](run-lifecycle.md) and [turn-layer.md](turn-layer.md) for the code.
 
 ## Where things stand
 
 | Layer | State | Code |
 |---|---|---|
-| Phases, bootstrap, turn layer, orchestrator, output writers, API, CLI | done for the **current** model | [orchestrator/](../src/tai/orchestrator/), [bootstrap/](../src/tai/bootstrap/), [run/](../src/tai/run/), [api/](../src/tai/api/) |
-| Offline tests | 7 tests, current model | [tests/test_orchestrator.py](../tests/test_orchestrator.py) |
-| Smoke acceptance (12 runs, free model) | passed; measured in [current-state.md](current-state.md) | `outputs/dev/` (gitignored) |
-| **New speaking model (this handoff)** | **designed** in [speaking-model.md](speaking-model.md) (step 1 done), waiting for the user's review; code not started | — |
-| Deliverable runs (`outputs/<run_id>/`) | not started; do them **after** the new model | — |
+| Phases, bootstrap, turn layer, orchestrator, output writers, API, CLI | **rebuilt for the new model** (sequential, chair-led) | [orchestrator/](../src/tai/orchestrator/), [bootstrap/](../src/tai/bootstrap/), [run/](../src/tai/run/), [api/](../src/tai/api/) |
+| Routing model | built: Perplexity Decider through OpenRouter's Decisions API; the chair routes below 0.6 or on failure | [run/router.py](../src/tai/run/router.py), [inference/openrouter.py](../src/tai/inference/openrouter.py) |
+| Offline tests | 15 tests, new model, all pass | [tests/test_orchestrator.py](../tests/test_orchestrator.py) |
+| Docs | updated to the new model; [current-state.md](current-state.md) is kept as the **old-model baseline** | [docs/](.) |
+| Runs with real models (new model) | **not started**; need the user's approval | — |
+| Smoke acceptance of the old model (12 runs) | passed; measured in [current-state.md](current-state.md) | `outputs/dev/` (gitignored; old state format, `GET /runs/{id}` answers 409) |
+| Deliverable runs (`outputs/<run_id>/`) | not started; after the first runs of the new model | — |
 
-How the current model decides who speaks: each phase is a fixed list of steps. In each step all tagged experts speak at once (concurrently), then the critic, then the chair. Agents can ask each other questions (`needs`), and these are answered in an extra wave after each step. The verdict label is computed by code from expert votes (`tally_votes`).
+How the new model decides who speaks: agents speak one at a time, in the order the creator set per phase. The chair opens every phase and moderates after every expert or critic turn: it tells each agent what concerns it, assigns issues, routes questions and picks what happens next. Experts know only the chair. Each agent has one message pool that only grows. At the end of the debate the chair decides the verdict; there are no votes. Details: [speaking-model.md](speaking-model.md).
 
-Why it changes: experts speaking at once cannot see each other, so the same gap is raised several times (34–54 issues and 76–136 numbers per run, mostly duplicate `missing` placeholders). Every expert speaks in every round whether or not anything concerns it; all 3 debate rounds ran in all 10 debated runs. Nobody moderates the debate. See [current-state.md](current-state.md) for the measurements.
+Why it changed: in the old model experts spoke at once and could not see each other, so the same gap was raised several times (34–54 issues and 76–136 numbers per run). Every expert spoke in every round, all 3 debate rounds ran in all 10 debated runs, and nobody moderated. See [current-state.md](current-state.md).
 
 ## Decisions
 
@@ -71,185 +73,101 @@ These are agreed with the user. Do not change them without asking.
 23. **Plan revise reacts only to issues raised in the plan phase**, not to debate issues the plan cannot fix.
 24. **The critic re-reviews revised plan sections.**
 
-## Defaults the executor applies (not discussed with the user)
+## Defaults the executor applied (not discussed with the user)
 
-These are needed to build the design but were not settled explicitly. Apply them, and list them in your report so the user can object.
+These were needed to build the design but were not settled explicitly. They are applied; the user may object to any of them.
 
 | # | Default | Why |
 |---|---|---|
-| D1 | A **confirmed screen fail still forces `not_valid`** in code and skips the debate. The chair only explains it. | It guarantees sample C (the trap) stays `not_valid`. I asked the user and got no answer. |
-| D2 | After every expert turn the chair takes one **moderation turn**. It writes the notes for the agents that should know, assigns new issues to agents, routes a question if there is one, and picks the next action: next in order, call the critic, skip an agent, or propose ending the phase. | The chair needs a turn to write per-agent summaries. One turn per expert turn is the simplest rule that keeps every agent informed. |
-| D3 | A forwarded answer goes back to the asker **word for word**, delivered by code as a message from the chair. The chair spends no extra LLM turn relaying it. | Saves one chair turn per question and avoids loss in the relay. |
-| D4 | `state.json` stores each pool **without** its document message (the documents are identified by `pack_id`). | Otherwise the documents are stored once per agent. |
-| D5 | New caps: `max_turns_per_agent` default 15 (ceiling 30); `debate.max_turns` 150 (ceiling 250); `plan.max_turns` 100 (ceiling 200); `debate.max_rounds` 3 passes (ceiling 5); request depth 2 (ceiling 3). | The chair's moderation turns now count too. Adjust after the first runs. |
+| D1 | A **confirmed screen fail still forces `not_valid`** in code and skips the debate. The chair only explains it. | It guarantees sample C (the trap) stays `not_valid`. |
+| D2 | After every expert or critic turn in the debate and the plan, the chair takes one **moderation turn**: notes for the agents that should know, issue assignments, a route for a pending question, and the next action (continue, call the critic, skip an expert, end the phase). | The chair needs a turn to write per-agent notes. |
+| D3 | A forwarded answer goes back to the asker **word for word**, delivered by code as a message from the chair. | Saves one chair turn per question and avoids loss in the relay. |
+| D4 | `state.json` stores each pool **without** its system prompt and first message (the documents are identified by `pack_id`). | Otherwise the documents are stored once per agent. |
+| D5 | New caps: `max_turns_per_agent` 15 (ceiling 30); `debate.max_turns` 150 (ceiling 250); `plan.max_turns` 100 (ceiling 200); `debate.max_rounds` 3 passes (ceiling 5); question depth 2 (ceiling 3). | The chair's moderation turns now count too. Adjust after the first runs. |
 
-More defaults (D6–D18), added while writing the design page, are listed at the end of [speaking-model.md](speaking-model.md#defaults-added-by-this-page).
+D6–D18 (the inbox, the critic's final opinion as its end-of-debate review, the chair's exemption from the per-agent cap, who may set each issue status, one question per agent per pass, removing agent ids from what experts see, no moderation in the screen, the checks on the decision, sticky routing by `session_id`, the router's settings, no `pack.yaml` among the documents, no `end_phase` before every debater has spoken, the verdict cap) are listed at the end of [speaking-model.md](speaking-model.md#defaults-added-by-this-page). The places where the build differs from that page's first draft are listed under [Changed while building](speaking-model.md#changed-while-building).
 
-## What to build
+## What was done (13.12)
 
-Work in this order. Run the offline tests after each step.
+The handoff's build steps 1–11 are done:
 
-### 1. Design page (done, 13.12)
+1. **Design page.** [speaking-model.md](speaking-model.md).
+2. **Phases and caps** ([phases.py](../src/tai/orchestrator/phases.py)):
+   - `Vote`, `tally_votes` and the `votes` step are gone;
+   - the chair opens screen, debate and plan, and the critic is a member of the verdict phase;
+   - the verdict phase is `critic_final → final_question → final_answer → decide`;
+   - the plan phase has `critic_rereview`;
+   - the caps were raised (D5), with per-phase ceilings, and `screen.parallel` was added.
+3. **Bootstrap:**
+   - `Roster.order` per taggable phase, which the creator returns and `validate_roster` checks;
+   - every agent gets every document, and `sources` now means primary files;
+   - the creator prompt was rewritten: experts' prompts must not name other agents;
+   - `context_tokens` is read from the catalog, and the chair's and critic's models need at least 128K;
+   - the catalog rule about tools was rewritten;
+   - `assemble_pack` resets the built-in phases, so old `roster.json` files still load.
+4. **Message pools** ([context.py](../src/tai/run/context.py), [turn.py](../src/tai/run/turn.py), [state.py](../src/tai/run/state.py)):
+   - one pool and one inbox per agent;
+   - the first message holds all documents (`pack.yaml` excluded), the rules, the primary files, the team (chair and critic only), the idea and the brief;
+   - retries run on a temporary copy;
+   - the pool stores the applied reply;
+   - other agents' ids are removed from text inserted for experts.
+5. **Schema** ([schema.py](../src/tai/run/schema.py)):
+   - `ask_chair` replaces `needs`;
+   - `issue_updates` with `answered`, `resolved`, `data_gap` and `open` replaces `issues_resolved`;
+   - experts' issues have no `against_agent`;
+   - new payloads: `PhaseOpening`, `Moderation`, `FinalOpinion`, `FinalQuestion`, `FinalAnswer`, `Decision`;
+   - the chair's envelope has no claims, numbers or issues;
+   - `check_message` takes per-turn `TurnRules`.
+6. **Orchestrator** ([orchestrator.py](../src/tai/run/orchestrator.py)):
+   - one sequential loop per phase;
+   - questions are routed, answered, delivered, and the asker continues, with one nested question allowed;
+   - `next` is applied after each turn;
+   - a failed chair turn raises `RunFailed`;
+   - `asyncio.gather` remains only for `screen.parallel`.
+7. **Routing model:** see the result below.
+8. **Persistence and API:**
+   - `state.json` is written once, at the end or on failure;
+   - `GET /runs/{id}` reads running runs from `app.state.live_runs`, and answers 409 for state files in the old format;
+   - `scripts/run_idea.py` reports cached tokens, issues by status and routing.
+9. **Outputs:** `verdict.json` has `method` (`chair` or `screen_fail`), `positions`, `critic_final_opinion`, `final_question` and `issues`. Uncited open issues are added to the conditions and uncited `data_gap` issues to the open questions.
+10. **Tests:** 15 offline tests:
+    - order and no overlapping turns;
+    - moderation after every turn;
+    - decision-model routing, chair routing, the router down or off;
+    - nested questions and the depth cap;
+    - skipping, an early `end_phase` rejected, the phase cap;
+    - a chair failure fails the run;
+    - an expert failure is skipped;
+    - the verdict, positions and the code-added conditions;
+    - the plan revises on plan-phase issues only, and the re-review runs;
+    - the pool prefix invariant, and rejected replies never in a pool;
+    - experts never see another agent's id;
+    - the roster order and context checks;
+    - bare numbers;
+    - the API with the live registry.
+11. **Docs:** every page in the old step 11 table was updated. [current-state.md](current-state.md) is marked as the old-model baseline.
 
-Write `docs/speaking-model.md` from the Decisions above: the per-phase sequence, what each pool contains, the chair's moderation turn, routing, and the verdict. Link it from [docs/README.md](README.md). Show it to the user before coding.
+**Routing model result (13.12):** the user confirmed that `perplexity/pplx-decider-v1.3:free` is on OpenRouter; `typesafe/jev-router` is also listed. It is called through OpenRouter's Decisions API (`POST /api/alpha/decisions`; a `choice` question returns `probabilities` and `confidence`). `TAI_ROUTER_MODEL` sets the model and `off` disables it; `TAI_ROUTER_THRESHOLD` defaults to 0.6.
 
-### 2. Phases and caps ([orchestrator/phases.py](../src/tai/orchestrator/phases.py))
+**Caching result (13.12):** OpenRouter's docs say a manual `provider.order` turns sticky routing off. So instead of pinning a provider, every request carries `session_id = <run_id>:<agent>`. Anthropic models get the top-level `cache_control`, and `Usage` records `cached_tokens` and `cache_write_tokens`. Whether a different `response_format` per step breaks the cache could not be checked offline; it is to-do item 1.
 
-- Remove `Vote` and `tally_votes`, and the `votes` step from `DEBATE`.
-- Change the `VERDICT` phase steps to `critic_final -> final_question -> decide`. The voters field goes. Update the purpose texts, which the creator reads.
-- Add a `chair` opening step to `SCREEN`, `DEBATE` and `PLAN`.
-- Add the critic re-review to `PLAN`: `open -> drafts -> critic_review -> revise -> critic_rereview -> assemble`.
-- Apply the new cap defaults and ceilings (D5). Add the setting `screen.parallel: false`.
-- `next_phase` keeps its shape. VERDICT → PLAN unless the chair's label is `not_valid`.
+## To do
 
-### 3. Bootstrap: speaking order, documents, context check ([bootstrap/](../src/tai/bootstrap/))
-
-- **Speaking order.** `Roster` gets `order: dict[PhaseId, list[str]]` for each taggable phase. The creator returns it, and `validate_roster` checks that each list contains exactly that phase's tagged experts, once each. Add it to `roster_schema` and to the creator prompt. Pinned phases from `required_roles` still apply, and the order is then validated against the pinned membership.
-- **Documents.** Every agent now gets every pack file. Keep `sources` and `shared_sources` in the format, but they now mean "this agent's own area": they are named in the agent's first message as its primary files. Change the creator instructions accordingly, and require system prompts that state the agent's scope and tell it to leave other areas alone.
-- **Context check.** Code must read `context_tokens` from [model_catalog.yaml](../config/model_catalog.yaml); today [config.py](../src/tai/bootstrap/config.py) does not. Reject a roster whose chair or critic model has less than 128K context. (Every model in the catalog now has about 1M, so this is a guard, not a filter.)
-- **Catalog text.** Rewrite the `rules` lines in all three catalog files that the new model contradicts. For example, "never send the full pack to every agent; roles pull docs via tools" becomes "every agent gets all documents once".
-
-### 4. Message pools ([run/context.py](../src/tai/run/context.py), [run/turn.py](../src/tai/run/turn.py), [run/state.py](../src/tai/run/state.py))
-
-- Add a `Pool` per agent to the run state: a list of `Message`.
-- **First message.** For every agent, the first message holds the rules, all documents, and the agent's own primary files named.
-  - Expert first messages do not list the other agents.
-  - The chair's and critic's first messages do list the roster: they know everyone.
-  - The idea text goes in the first message too. The brief is appended when intake finishes.
-- **Each turn** appends:
-  - one user message: the phase and step, the task text, the chair's opening or notes for this agent, the code-inserted issues and numbers, any answer to its question, and any `extra`;
-  - one assistant message: the **applied** reply, with ledger ids and issue ids, not local `n1` ids, so later turns cite correctly.
-- **Retries do not touch the pool.** A rejected attempt is retried on a temporary copy (pool + bad reply + error list). Only the accepted reply is appended. Rejected replies stay in `TurnRecord.rejected`, as now.
-- **Critic and chair pools** also get every other agent's applied turn, appended as a user message ("t012 from `market_pricing`: ...").
-- `build_user_message` is replaced by a builder for the **per-turn** message only. The documents, ledger dump and earlier-turns sections disappear from it. Also remove the `### Agents` list for experts.
-- **Caching:**
-  - ~~Pin one upstream provider per model~~ Checked 13.12: OpenRouter's docs say a manual `provider.order` turns sticky routing off. Send a `session_id` per pool instead, so OpenRouter keeps the conversation on one provider (D14 in [speaking-model.md](speaking-model.md#caching)).
-  - Anthropic models (Haiku in the catalog) need explicit `cache_control` breakpoints. Put one on the document message.
-  - Extend `Usage` in [inference/base.py](../src/tai/inference/base.py) and the OpenRouter parser with cached prompt tokens, so the effect can be measured.
-  - Check whether a different `response_format` per step breaks the cache for each provider in the catalog. Report what you find.
-- **Pool invariant test.** After every turn, the agent's previous pool is an exact prefix of its new pool.
-
-### 5. Messages and schema ([run/schema.py](../src/tai/run/schema.py))
-
-- **Replace `needs`** with `ask_chair: str | null` (one question per turn) on expert and critic steps. Remove the `Need` model.
-- **`IssueIn`.** Experts cannot set `against_agent`, because they do not know other agents. The chair sets it in its moderation turn (D2); the critic, which knows the roster, may set it. Add `phase` to `Issue`, taken from the opening turn. Add the statuses `answered` and `data_gap`.
-- **New chair payloads:**
-  - `PhaseOpening`: one opening per agent (`agent`, `text`, `issue_ids`, `number_ids`).
-  - `Moderation`:
-    - notes per agent (`agent`, `text`, `issue_ids`, `number_ids`)
-    - issue assignments (`issue_id`, `against_agent`)
-    - an optional route for a pending question (`to_agent`, or `self` to answer it directly)
-    - `next`: `continue`, `call_critic`, `skip_agent` (with the agent id), or `end_phase`
-  - `FinalQuestion`: one question to all experts, or none.
-  - `Decision`:
-    - the verdict `label`
-    - `reasons`, `conditions` and `open_questions` (as `Explanation` today)
-    - `positions`: per agent, a stance with `issue_ids` and `number_ids`
-- **Critic:** a `final_opinion` payload: the recommended label, plus reasons with ids.
-- **Keep** `Position` (with `leaning`): the chair reads these as the experts' stances.
-- **Remove** `VoteIn` and the `votes` step. Remove the `answer` step's reliance on `needs`: an `answer` turn now answers the chair's forwarded question.
-- **Check rules** ([state.py](../src/tai/run/state.py) `check_message`):
-  - a chair `Moderation` must name only phase members;
-  - `skip_agent` cannot skip the critic;
-  - `end_phase` is rejected while a blocking issue is open, unless a cap is reached;
-  - the `Decision` may cite only ledger numbers and existing issue ids.
-
-### 6. The orchestrator ([run/orchestrator.py](../src/tai/run/orchestrator.py))
-
-Rewrite the phase runners as one sequential loop per phase. Remove `asyncio.gather` and `dispatch`.
-
-```
-intake:  chair normalize (as now)
-screen:  chair open -> screeners in creator order (or concurrently if screen.parallel)
-         -> critic_confirm if any fail -> confirmed fail => verdict with D1
-debate:  chair open
-         for pass in 1..max_rounds:
-             for agent in creator order, minus agents the chair skipped:
-                 agent turn -> while ask_chair and depth allows:
-                                   route (decision model or chair) -> target answers
-                                   -> answer appended to asker's pool -> asker turn again
-                 chair moderation turn (D2) -> maybe call critic / skip / end phase
-             stop if the chair proposed end_phase and no blocking issue is open
-         critic end-of-phase review
-verdict: (D1 path: chair explains the forced not_valid)
-         critic_final -> chair final_question (optional) -> experts answer in order -> chair decide
-plan:    chair open -> planners draft in order (with moderation turns)
-         -> critic_review -> revise (only agents with open plan-phase issues against them)
-         -> critic_rereview of revised sections -> chair assemble
-```
-
-- A chair turn that fails raises `RunFailed` (decision 21). An expert or critic turn that fails is logged in `state.events` and skipped.
-- `RunState` adds:
-  - `verdict_method: "screen_fail" | "chair"`
-  - `routing: list[...]` (each route: question, candidates and probabilities if from the decision model, choice, who chose)
-  - `skipped_agents` per phase
-- **Remove the asyncio comments and gotchas.** With no concurrency, `apply_turn` races are no longer possible, except under `screen.parallel`.
-
-### 7. Routing model
-
-1. List OpenRouter models and look for Jev or Perplexity Decider.
-2. **If one is there:** add a small `Router` in a new module. It calls the model through the existing OpenRouter provider with the options and returns the probabilities. Below a threshold (start at 0.6), the chair's moderation turn decides instead.
-3. **If neither is there:** the chair's moderation turn always routes. Do not add another gateway without asking the user (CLAUDE.md).
-
-Record the result in this handoff.
-
-**Result (13.12):** the user confirmed that `perplexity/pplx-decider-v1.3:free` is on OpenRouter; `typesafe/jev-router` is also listed. The Decider is called through OpenRouter's Decisions API (`POST /api/alpha/decisions`, a `choice` question returns `probabilities` and `confidence`), so step 2 of this section applies. The design is in [speaking-model.md](speaking-model.md#the-decision-model).
-
-### 8. Persistence and API
-
-- `run_idea` keeps the state in memory and calls `state.save` only at the end and on failure. Remove the per-turn saves in `run_turn` and the orchestrator.
-- `GET /runs/{id}` ([api/runs.py](../src/tai/api/runs.py)) today reads `state.json` from disk. For a run in progress there is none, so read the live `RunState` from an in-memory registry on `app.state`, and fall back to disk for finished runs.
-- `scripts/run_idea.py` reports the same way.
-
-### 9. Outputs ([run/outputs.py](../src/tai/run/outputs.py))
-
-- `verdict.json` gains `method: "chair" | "screen_fail"`, `positions` from the `Decision`, and the critic's final opinion.
-- Conditions and open questions also include every issue with status `data_gap` or still `open` that the chair did not mention. Code adds these, so nothing open is lost.
-- The bare-number guard is unchanged and must pass.
-
-### 10. Tests ([tests/test_orchestrator.py](../tests/test_orchestrator.py))
-
-Rewrite the fake-provider tests for the new flow. Cover at least:
-- **Order:** turns follow the creator's order, and no two turns overlap.
-- **Questions:** `ask_chair` is routed, the answer lands in the asker's pool, and the asker speaks again. Nested depth is capped.
-- **Skipping:** `skip_agent` removes the agent for the rest of the phase. Caps still stop a chair that never ends the phase.
-- **Screen fail:** forces `not_valid` and skips the debate (D1).
-- **Verdict:** the chair's `Decision` drives the label and `next_phase`; `not_valid` → no plan.
-- **Chair failure:** a failing chair turn fails the run, with `state.json` written.
-- **Pools:** the pool prefix invariant holds, rejected attempts are never in a pool, and experts never see other agent ids.
-- **Plan:** revise targets only plan-phase issues, and the critic re-review runs.
-- **Bare numbers:** the guard still passes on both outputs.
-
-### 11. Docs (part of the same change, per CLAUDE.md)
-
-| Page | What changes |
-|---|---|
-| `docs/speaking-model.md` (new) | The design (step 1), updated to what was built |
-| [architecture.md](architecture.md) | Data flow: pools instead of one shared transcript; routing; the chair decides the verdict |
-| [bootstrap.md](bootstrap.md) | Speaking order, all documents to every agent, the context check, the new meaning of `sources` |
-| [run-lifecycle.md](run-lifecycle.md) | Rewrite: the sequential loop, moderation, questions, critic calls, the verdict, persistence once at the end |
-| [turn-layer.md](turn-layer.md) | Rewrite: pools, the per-turn message, `ask_chair`, the new payloads and checks |
-| [current-state.md](current-state.md) | Mark it as measured on the **old** model; add new measurements after the first runs |
-| [harness-optimization.md](harness-optimization.md) | Levers 1, 2, 3, 5 and 8 are now done or obsolete; the ground rule "code decides the verdict label" is replaced; update the config/doc gap table |
-| [docs/README.md](README.md) | Reading order (add the new page), glossary (chair, critic, expert, request, votes, pool, moderation), the "as of commit" line |
-| Root [README](../README.md) | Pack format (`phases:` settings), `roster.json` `order`, the `GET /runs/{id}` behaviour, `verdict.json` fields |
-| [CLAUDE.md](../CLAUDE.md) | "The orchestrator is code (a state machine)" still holds: code runs the phases and checks every chair decision. Reword it if the user agrees. |
-| This handoff | Move finished items out of "To do", record what changed, update the status date |
-
-## To do after the new model works
-
-1. **Measure.** Bootstrap once on the dev profile, save the roster, and run sample C, P02, P01 and two conditional ideas. Compare these with [current-state.md](current-state.md):
-   - turns, tokens and cached tokens, and wall time;
-   - issues;
-   - the verdict spread.
-
-   Expect about 10–15 minutes per run (estimate: about 70–80 sequential turns including the chair's moderation turns).
-2. **What `conditional` means.** In the old model, 9 of 12 smoke runs were `conditional`, because agents mark missing data as blocking. With the `data_gap` status and the chair deciding, the chair's `decide` task must state when `conditional` applies (concrete, reachable conditions) and when missing data alone is not enough. Check the spread in the first runs.
-3. **Deliverable runs.** Ideas A, B, C and P01–P09 with `--out outputs`; each run saves its `roster.json`. Before committing `outputs/<run_id>/`, decide what goes in: `state.json` holds the idea text, quotes from `data/` and the pools, and `data/` must never be made public. The safe default is to commit `verdict.json`, `plan.json` and `roster.json` only.
+1. **First runs of the new model (needs the user's approval: paid API calls).**
+   - Bootstrap once on the dev profile, and save the roster: old rosters have no `order`, and their prompts name other agents.
+   - Run sample C, P02, P01 and two conditional ideas.
+   - Compare with [current-state.md](current-state.md): turns (and how many are the chair's), tokens, cached tokens, wall time, issues by status, questions and how they were routed, and the verdict spread.
+   - Check whether a step change (a new `response_format`) drops the cached tokens, per provider, and report it.
+   - Estimate: about 70–80 sequential turns and 10–15 minutes per run.
+2. **What `conditional` means.** In the old model, 9 of 12 smoke runs were `conditional`, because agents marked missing data as blocking. The `decide` task now says that missing data alone is a data gap, not a condition. Check the spread in the first runs and tune the task text if needed.
+3. **Tune after the first runs.** Revisit the caps (D5), the router threshold, the moderation prompt (length of the extra text) and the cache TTL. Check that the chair's notes name no agents to experts: rejected attempts show up in `TurnRecord.errors`.
+4. **Deliverable runs.** Ideas A, B, C and P01–P09 with `--out outputs`; each run saves its `roster.json`. Before committing `outputs/<run_id>/`, decide what goes in. `state.json` holds the idea text, quotes from `data/` and every pool, and `data/` must never be made public. The safe default is to commit `verdict.json`, `plan.json` and `roster.json` only. **Waiting for the user's answer.**
+5. **CLAUDE.md wording.** "The orchestrator is code (a state machine)" still holds: code runs the phases and checks every chair decision. But the chair now decides the verdict. Reword it if the user agrees. **Waiting for the user's answer.**
+6. **Merge** branch `speaking-model` into `main` once the first runs look right.
 
 ## How to run
 
-These are the current commands. They stay the same unless the API changes in step 8.
+These are the current commands. `TAI_ROUTER_MODEL` (default `perplexity/pplx-decider-v1.3:free`, `off` to disable) and `TAI_ROUTER_THRESHOLD` (default 0.6) control question routing.
 
 ```bash
 set -a; source .env; set +a    # OPENROUTER_API_KEY, AGENT_CREATOR_MODEL, AGENT_MODEL_PROFILE
@@ -266,7 +184,8 @@ curl -X POST localhost:8000/runs -H 'content-type: application/json' -d '{"idea"
 
 ## Gotchas
 
-- **Not every model enforces strict schemas.** Fill cosmetic fields in code and reject substantive ones. Rejected replies are kept in `TurnRecord.rejected`, and must never enter a pool.
+- **Not every model enforces strict schemas.** Fill cosmetic fields in code and reject substantive ones. Rejected replies are kept in `TurnRecord.rejected`, and never enter a pool (retries run on a temporary copy).
+- **A failing chair turn fails the run.** Watch the chair's rejected attempts in the first runs (`TurnRecord.errors` on `moderate` turns): a model that keeps naming agents to experts, or proposing `end_phase` too early, will burn its retries.
 - **Rosters are not reproducible.** Keep the `roster.json` of the runs you deliver; the script writes it into each run directory.
 - **Pools must only grow.** Any edit to an earlier message (renaming ids, trimming, reordering) silently breaks prompt caching and makes runs much more expensive. Append only.
 - **Cache lifetime.** Provider caches expire after a few minutes. In a sequential run an expert may wait longer than that between turns, so expect some cache misses. Measure them; don't guess.

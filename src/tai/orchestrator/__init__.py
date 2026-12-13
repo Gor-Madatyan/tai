@@ -11,10 +11,8 @@ from tai.orchestrator.phases import (
     PhaseSettings,
     PhaseSpec,
     VerdictLabel,
-    Vote,
     next_phase,
     parse_phase_settings,
-    tally_votes,
 )
 
 __all__ = [
@@ -30,8 +28,6 @@ __all__ = [
     "PhaseSettings",
     "PhaseSpec",
     "VerdictLabel",
-    "Vote",
     "next_phase",
     "parse_phase_settings",
-    "tally_votes",
 ]
