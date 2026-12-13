@@ -1,5 +1,7 @@
 # tai
 
+How the system works, what the runs show and where to optimise it: [docs/README.md](docs/README.md). This file is the API and configuration reference.
+
 ## Configuration
 
 | Env var | Meaning |

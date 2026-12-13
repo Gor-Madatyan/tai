@@ -2,7 +2,7 @@
 
 Status as of 13.12.2026. Deadline 16.12; we aim for 15.12.
 
-Before you start, read [CLAUDE.md](../CLAUDE.md) for the hard rules and the [README](../README.md) for the API, the run commands and the pack format. Earlier handoffs are in git history (`a7070a6:docs/handoff.md` covers phases, bootstrap and the turn layer in detail).
+Before you start, read [CLAUDE.md](../CLAUDE.md) for the hard rules and the [README](../README.md) for the API, the run commands and the pack format. For how the system works and the measured behaviour of the runs, see the [docs index](README.md). Earlier handoffs are in git history (`a7070a6:docs/handoff.md` covers phases, bootstrap and the turn layer in detail).
 
 ## Where things stand
 
