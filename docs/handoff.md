@@ -1,14 +1,12 @@
-# Handoff: phases and bootstrap done, turn layer next
+# Handoff: turn layer built, phase runners next
 
 Status as of 13.12.2026. Deadline 16.12 (target 15.12). Read [CLAUDE.md](../CLAUDE.md) first for the hard rules, and the [README](../README.md) for the API.
-
-> **Note:** none of this work is committed yet. Everything below is in the working tree on `main`. Commit it before starting the turn layer.
 
 ## Where the system stands
 
 A client pushes a domain pack. Bootstrap then builds a fixed expert team for it and assigns each agent to phases. The team is kept in memory only and rebuilt on every push; the pack's `team:` rules keep its shape fixed. The phase structure, transition rules and verdict tally exist as pure code.
 
-**Nothing runs an idea yet.** There is no turn runner, no run state and no orchestrator loop, so no `verdict.json` or `plan.json` is written. That is the next piece of work.
+**Single turns run, but nothing drives a whole run yet.** The turn layer is built: the message schema, the run state and the turn runner, in [src/tai/run/](../src/tai/run/). You run turns one at a time with [scripts/run_turn.py](../scripts/run_turn.py). There are no phase runners and no orchestrator loop, so no `verdict.json` or `plan.json` is written yet. That is the next piece of work.
 
 ## Done
 
@@ -79,7 +77,7 @@ Everything here was checked with live smoke runs against OpenRouter and offline 
 - bootstrap succeeds on the first attempt in 35–48 s
 - the pinned phases are applied
 
-**There is no test suite yet** (no `tests/` directory). All of the checks above were ad-hoc scripts.
+**There is no test suite yet** (no `tests/` directory). All of the checks were ad-hoc scripts.
 
 ## How to run
 
@@ -87,9 +85,14 @@ Everything here was checked with live smoke runs against OpenRouter and offline 
 set -a; source .env; set +a        # OPENROUTER_API_KEY, AGENT_CREATOR_MODEL, AGENT_MODEL_PROFILE=smoke
 uv run uvicorn tai.api.app:app --port 8000
 uv run python scripts/push_pack.py domain_packs/bentonite --data data
+
+# single turns without the server; --save-roster once, then --roster to skip bootstrap
+uv run python scripts/run_turn.py domain_packs/bentonite --data data --save-roster /tmp/roster.json --idea sample:C
+uv run python scripts/run_turn.py domain_packs/bentonite --data data --roster /tmp/roster.json \
+    --run outputs/dev/<run_id> --agent raw_material --phase screen --step checks
 ```
 
-## To do: the turn layer
+## Turn layer ([src/tai/run/](../src/tai/run/))
 
 ### Agreed design (do not reopen)
 
@@ -98,47 +101,62 @@ uv run python scripts/push_pack.py domain_packs/bentonite --data data
 - **Requests between agents:** agents never call each other. A message can include `needs: [{agent, question}]`. Code queues that agent's turn, runs it under the same caps, and writes the answer to shared state.
 - **Routing:** code decides who speaks next, using the issue tracker and the number ledger. Request chains have a max depth, and there are max turns per phase and per agent.
 - **Numbers:** no bare numbers in `verdict.json` or `plan.json`. Every number is `{value, unit, kind, source}`, where kind is fact, inference, assumption or missing.
+- **Documents (decided 13.12):** agents have no tools. Code puts the files into the turn message (option (a)).
 
-### Components to build
+### Built
 
-1. **Turn message schema** (pydantic model, plus the JSON schema sent as `ChatRequest.json_schema`). Proposed fields:
-   - `claims`: statements, each with its supporting numbers
-   - `numbers`: `[{id, value, unit, kind, source}]`
-   - `issues_opened`: `[{title, severity (blocking or minor), against_agent?}]`
-   - `issues_resolved`: `[issue_id]`
-   - `needs`: `[{agent, question}]`
-   - `vote`: `{label, blocking_issues, reason}`, required only in the debate `votes` step
-   - step-specific payloads: the brief at intake, pass/fail at screen, a section at plan
+- **[schema.py](../src/tai/run/schema.py): the turn message.**
+  - Every turn has the same envelope: `summary`, `claims` (text plus `number_ids`), `numbers` (`{id, label, value, unit, kind, source}`), `issues_opened`, `issues_resolved` and `needs`.
+  - A turn can also carry one payload for its step. `STEPS` maps each (phase, step, role) to its task text and its payload: `brief`, `screen_check`, `fail_reviews`, `position`, `vote`, `explanation`, `section`, `plan` or `answer`. Critic review steps have no payload; their output is the issues they open.
+  - `needs` is left out of steps where asking makes no sense (intake, votes, explain, assemble, critic_confirm).
+  - Each step gets its own pydantic model. `strict_json_schema()` turns that model into the JSON schema the model is asked for.
+- **[state.py](../src/tai/run/state.py): `RunState`.** It holds the idea, the brief, the number ledger, the issue tracker (with history), the requests between agents, the transcript (`TurnRecord`) and the turn counters. It is saved to `<run_dir>/state.json` after every turn.
+  - `check_message` checks a reply against the state. Every number id it cites must exist. `value: null` is allowed only with kind `missing`. A resolved issue must be open. `needs` must name a real agent other than itself or the chair. A vote's blocking issues must be open and blocking. A `fail` screen result needs a failing check.
+  - `apply_turn` renames the reply's local number ids `n1` to ledger ids `t<turn>.n1`, gives issues ids `I<n>` and queues requests as `R<n>`. A request deeper than `max_request_depth` is recorded as `dropped`.
+  - `check_caps` raises `CapReached`. Failed turns count against the caps.
+- **[context.py](../src/tai/run/context.py): the user message.** It has the task, the request being answered, the idea, the brief, the documents, the agents, the ledger, open and resolved issues, a compact view of earlier turns, and the rules.
+- **[turn.py](../src/tai/run/turn.py): `run_turn`.**
+  - A reply cut off at the token limit is retried with double the token budget.
+  - An empty reply is retried fresh.
+  - An invalid reply is sent back to the agent with the problems listed.
+  - After 3 attempts the turn is recorded as failed and `TurnFailed` is raised.
+  - Rejected raw replies are kept in `TurnRecord.rejected`.
+- **Sources:** `team.shared_sources` and `required_roles[].sources` in pack.yaml are resolved to paths in [bootstrap/pack.py](../src/tai/bootstrap/pack.py) and stored as `AgentSpec.sources`. A pattern that matches no file gets a 422. The critic gets the sources of the experts in the phase. `Pack` and `build_pack` moved from the API to `tai.bootstrap.pack`.
+- **Gap filled in code:** the free model kept leaving `title` out of issues, even under a strict schema. `IssueIn` now fills a missing title from the issue's detail.
 
-   Either use one schema with a different `required` set per step, or a small family of schemas, one per step. Decide when building it.
-2. **Run state:** the idea brief, the issue tracker (id, opener, severity, status, history), the number ledger (each id resolves to `{value, unit, kind, source, by_agent, turn}`), the transcript, and turn counters per phase and per agent. It should serialise to disk under `outputs/<run_id>/` for audit.
-3. **Turn runner:** builds the user message (phase, step, brief, relevant state, the answer structure). It calls `provider.chat_model(spec.model).complete(...)` with the agent's `max_tokens` and `reasoning_effort`, then parses and validates the reply.
-   - Retry on bad JSON or a cut-off answer (`finish_reason == "length"`) the same way [creator.py](../src/tai/bootstrap/creator.py) does.
-   - Enforce the caps before every call.
-4. **Request routing:** after each turn, queue each item in `needs`, but only if the target agent is a member of the current phase (or decide another rule), the chain depth is below `max_request_depth`, and the caps allow it. Answers go into state, not back into the caller's context directly.
-5. **Phase runners:** one per phase, driven by `PhaseSpec.steps`, with the orchestrator loop calling `next_phase`.
-   - screen: each screener checks the idea, then the critic confirms or rejects each fail.
-   - debate: openings, then rounds until no blocking issue is open or `max_rounds` is reached, then votes and `tally_votes`.
-   - plan: drafts, critic review, revisions, then the chair assembles the plan.
-6. **Output writers:** `verdict.json` (the label from the tally, the chair's reasons, conditions, open questions and votes) and `plan.json`. Check that no number in them is bare before writing, and fail the run if one is.
-7. **Entry point:** an API route (for example `POST /runs` with a profile path or free text) and/or a CLI. A run must hold a reference to the pack it started with, as the comment in [app.py](../src/tai/api/app.py) says.
+### Verified (smoke profile, 13.12)
 
-### Decided: document access
+- Offline, with a fake provider: retries, id renaming, issue and request ids, answering a request, critic sources, a failed turn, caps, and reloading the state.
+- Live, on **Idea C**: intake, then both screeners, then `critic_confirm`, each on the first attempt.
+  - Both screeners returned `fail` on Fe₂O₃ ~4.5 % (grey-beige colour) against "snow-white is a must".
+  - The critic confirmed both fails on that ground only. It kept missing whiteness, heavy-metal and EU data as `unknown`.
+  - Every number was labelled, and later turns cited earlier ledger ids.
+- An earlier live attempt failed 3 times on the missing issue `title`. That led to the fill-in described above.
 
-**Option (a), inject documents** (decided 13.12). Agents have no tools. For each turn, the turn runner puts the pack files that the agent's role description in pack.yaml names as sources into the user message, along with the relevant run state. `CREATOR_SYSTEM` in [creator.py](../src/tai/bootstrap/creator.py) already says this. Push the pack again so the prompts pick up the new wording.
+## To do
 
-- The `Sources:` paths are free text in each role's `description`. The turn runner has to parse them, or add a structured `sources:` field to `required_roles` (better).
-- `unit_economics` has no `Sources:`. It works from the other experts' numbers in the ledger.
-- Chair and critic get the brief and the state, not raw documents. The chair may need the product profile at intake.
-- Watch the context size. The free smoke model may not fit all of `data/03_equipment/` or `data/04_market/`.
+1. **Phase runners and the orchestrator loop** (`src/tai/run/orchestrator.py`). Drive `PhaseSpec.steps` and call `next_phase`.
+   - intake: the chair runs `normalize`.
+   - screen: each screener runs `checks`. If any check is a fail, the critic runs `critic_confirm`. `screen_failed` is true when at least one fail is confirmed.
+   - debate: openings, the critic, rounds until no blocking issue is open or `max_rounds` is reached, votes, then `tally_votes`.
+     - Build `Vote` from `msg["vote"]`.
+     - A not_valid vote has to cite open blocking issues. Decide what to do if the critic resolves them before the vote.
+   - verdict: code tallies the votes. For a screen fail it is `not_valid`, with the confirmed fails as reasons. Pass the label to the chair's `explain` turn through `extra=`.
+   - plan: drafts, `critic_review`, revise (`max_revisions`), assemble.
+2. **Dispatching requests.** After each turn, run the requests in `state.queued_requests(phase)` as `answer` turns (`run_turn(..., step="answer", request_id=...)`). On `CapReached`, mark the request dropped. Pick a rule for requests to agents outside the phase: today any agent except the chair and the asker may be asked.
+3. **Output writers:** `verdict.json` and `plan.json`.
+   - Resolve every `number_ids` against the ledger into `{value, unit, kind, source}`.
+   - Before writing, scan the output for any bare number and fail the run if there is one.
+   - Write real runs to `outputs/<run_id>/`. Dev runs go to `outputs/dev/`, which is gitignored.
+4. **Entry point:** `POST /runs`, and/or extend the CLI to run a whole idea. A run holds a reference to its `Pack`.
+5. **Acceptance:** Idea C ends at screen with a `not_valid` `verdict.json`. Then Ideas A and B end to end, then all 9 profiles, then the dev or prod model profile.
 
-### Suggested order and acceptance
+### Open points
 
-1. Build components 1 to 3, and run one intake turn by hand.
-2. Run intake → screen → verdict on **Idea C** (the trap in `data/05_sample_inputs.md`). It must stop at screen with a confirmed fail and write a `not_valid` `verdict.json` with sourced reasons. This exercises the whole skeleton without debate or plan.
-3. Add debate, then plan, then routing of `needs`.
-4. Run Ideas A and B end to end, then all 9 product profiles.
-5. Switch from the smoke profile to dev or prod for real-quality runs.
+- **Prompt size:** earlier turns are shown as a summary plus claims plus payload. A long debate (up to 50 turns) will make prompts large. Consider showing only the last round and the open issues.
+- **Who may resolve an issue:** today any agent can. Consider limiting it to the issue's opener and the critic.
+- **System prompts:** a roster saved before 13.12 has system prompts written from the old "pull through tools" wording. Run bootstrap again for real runs.
+- **No test suite:** the offline checks were ad-hoc. A `tests/` directory with a fake provider would catch regressions cheaply.
 
 ## Gotchas
 

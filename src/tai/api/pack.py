@@ -1,16 +1,12 @@
-import hashlib
-import json
 from pathlib import PurePosixPath
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from tai.api.deps import Bootstrap, Provider
-from tai.bootstrap import Roster, RosterCreationError, TeamHints, create_roster, parse_team_hints
+from tai.bootstrap import Roster, RosterCreationError
+from tai.bootstrap.pack import PACK_ENTRY, Pack, PackError, build_pack
 from tai.inference import InferenceError
-from tai.orchestrator import PhaseSettings, parse_phase_settings
-
-PACK_ENTRY = "pack.yaml"
 
 
 class PackIn(BaseModel):
@@ -55,20 +51,6 @@ class PackIn(BaseModel):
         return files
 
 
-class Pack(BaseModel):
-    pack_id: str
-    name: str
-    files: dict[str, str]
-    team: TeamHints
-    phases: PhaseSettings
-    roster: Roster  # generated at bootstrap; not part of pack_id
-
-
-def pack_hash(files: dict[str, str]) -> str:
-    canonical = json.dumps(files, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
-
-
 router = APIRouter(prefix="/pack", tags=["pack"])
 
 
@@ -83,22 +65,16 @@ async def load_pack(body: PackIn, request: Request, provider: Provider, config: 
     Every push runs the creator; the roster is kept in memory only. The pack's `team:` section
     (agent count, required roles, pinned phases) constrains what the creator may return.
 
-    Invalid bodies or an invalid `team:` or `phases:` section in pack.yaml get 422; a failed
-    bootstrap gets 502."""
+    Invalid bodies, an invalid `team:` or `phases:` section in pack.yaml, or a `sources` pattern
+    that matches no file get 422; a failed bootstrap gets 502."""
     try:
-        team = parse_team_hints(body.files[PACK_ENTRY])
-        phases = parse_phase_settings(body.files[PACK_ENTRY])
-    except ValueError as e:
+        pack = await build_pack(body.name, body.files, provider, config)
+    except PackError as e:
         raise HTTPException(422, str(e)) from None
-    try:
-        roster = await create_roster(provider, config, body.files, team)
     except (InferenceError, RosterCreationError) as e:
         raise HTTPException(502, f"bootstrap failed: {e}") from None
-    pack = Pack(
-        pack_id=pack_hash(body.files), name=body.name, files=body.files, team=team, phases=phases, roster=roster
-    )
     request.app.state.pack = pack
-    return {"pack_id": pack.pack_id, "name": pack.name, "files": len(pack.files), "roster": roster}
+    return {"pack_id": pack.pack_id, "name": pack.name, "files": len(pack.files), "roster": pack.roster}
 
 
 def _active(request: Request) -> Pack:

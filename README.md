@@ -72,6 +72,8 @@ team:
     - id: raw_material
       description: Judges whether our clay can meet the product's properties
       phases: [screen, debate, plan]   # optional: pins its phases; chair/critic cannot be pinned
+      sources: [data/02_raw_material.md, data/03_equipment/]  # optional: files put into its turns
+  shared_sources: [data/README.md]     # optional: files put into every agent's turns
   instructions: |        # free-text guidance for the creator
     Prefer an agent dedicated to raw-material quality.
 ```
@@ -87,6 +89,8 @@ Response:
   }
 }
 ```
+
+Agents have no tools. Each turn includes the files from `shared_sources` and from the agent's own `sources`: exact paths, or directory prefixes ending in `/`. A pattern that matches no file returns `422`. The critic gets the sources of the experts in the phase it reviews. The resolved paths appear as `sources` on each agent in the roster.
 
 `pack_id` is the SHA-256 of `files` serialised as canonical JSON (sorted keys, no whitespace). The same files always give the same id.
 
@@ -136,6 +140,18 @@ phases:
 ```
 
 The `max_turns` ceiling is 80 for every phase.
+
+### Turns (no API yet)
+
+The turn layer lives in [src/tai/run/](src/tai/run/). In one turn, one agent speaks once and returns a JSON message: a summary, claims, labelled numbers, issues it opens or resolves, questions for other agents (`needs`), and a payload for the step, such as `brief`, `screen_check` or `vote`. Code checks the message against the run state, gives numbers ledger ids (`t003.n1`) and issues ids (`I2`), and saves `state.json` after every turn. There is no orchestrator loop yet. Run turns by hand with:
+
+```
+uv run python scripts/run_turn.py domain_packs/bentonite --data data --save-roster roster.json --idea sample:C
+uv run python scripts/run_turn.py domain_packs/bentonite --data data --roster roster.json \
+    --run outputs/dev/<run_id> --agent raw_material --phase screen --step checks
+```
+
+`--idea` takes `sample:A|B|C`, a profile id (`P01`), `@file` or text. Runs go to `outputs/dev/` (gitignored). `--roster` reuses a saved roster so you don't bootstrap again; it is a dev convenience, and the server still keeps rosters in memory only.
 
 ### `GET /pack`
 

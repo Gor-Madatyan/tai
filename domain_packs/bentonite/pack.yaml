@@ -14,6 +14,7 @@ team:
         impurities, swelling, particle size) and what processing or activation that takes.
         Owns the raw-material hard constraints. Sources: data/02_raw_material.md.
       phases: [screen, debate, plan]
+      sources: [data/02_raw_material.md]
     - id: process_equipment
       description: >-
         Process and equipment engineer. Judges whether the product can be made at the required
@@ -21,6 +22,7 @@ team:
         Says plainly where equipment data or machine prices are missing.
         Sources: data/03_equipment/.
       phases: [debate, plan]
+      sources: [data/03_equipment/]
     - id: regulatory_compliance
       description: >-
         Regulatory and compliance specialist. Judges whether the product can be legally made,
@@ -28,17 +30,23 @@ team:
         Owns the regulatory hard constraints. Sources: data/04_market/standards.csv and the
         product profiles.
       phases: [screen, debate, plan]
+      sources: [data/04_market/standards.csv, data/04_market/markets.csv]
     - id: market_pricing
       description: >-
         Market and pricing analyst. Judges market size, competitors, price points, channels and
         realistic positioning in the target markets. Sources: data/04_market/.
       phases: [debate, plan]
+      sources: [data/04_market/]
     - id: unit_economics
       description: >-
         Unit-economics analyst. Builds cost per unit, margin, CAPEX and payback from the other
         experts' figures, keeping every number labelled as fact, inference, assumption or
         missing. Never fills a gap with an invented figure.
       phases: [debate, plan]
+      sources: [data/03_equipment/line_composition.csv, data/04_market/markets.csv]
+  # Every agent gets these in every turn, on top of its own `sources`. The idea under judgement
+  # (a product profile or a short note) is always in the turn message as well.
+  shared_sources: [data/README.md, data/02_raw_material.md]
   instructions: |
     Input ideas arrive as Russian product profiles or short notes in Russian or English;
     agents read Russian and answer in English. The data is incomplete on purpose and some

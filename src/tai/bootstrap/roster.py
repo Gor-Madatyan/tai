@@ -49,6 +49,14 @@ class RequiredRole(BaseModel):
         ),
     )
 
+    sources: list[str] | None = Field(
+        None,
+        description=(
+            "Pack files this agent gets in every turn: exact paths, or directory prefixes ending "
+            "in `/`. Each must match at least one pack file. Omit for none (besides shared_sources)."
+        ),
+    )
+
     @model_validator(mode="after")
     def check_phases(self) -> "RequiredRole":
         if self.phases is None:
@@ -79,6 +87,10 @@ class TeamHints(BaseModel):
     max_agents: int = Field(DEFAULT_MAX_AGENTS, ge=MIN_TEAM_SIZE, le=HARD_MAX_AGENTS)
     required_roles: list[RequiredRole] = Field(default_factory=list)
     instructions: str = Field("", description="Free-text guidance passed to the agent creator.")
+    shared_sources: list[str] = Field(
+        default_factory=list,
+        description="Pack files every agent gets in every turn (same syntax as required_roles[].sources).",
+    )
 
     @model_validator(mode="after")
     def check(self) -> "TeamHints":
@@ -103,6 +115,10 @@ class TeamHints(BaseModel):
                     f"it allows at most {spec.tagging.max}"
                 )
         return self
+
+    def role_sources(self) -> dict[str, list[str]]:
+        """Required role id -> its own source patterns (shared_sources not included)."""
+        return {r.id: list(r.sources) for r in self.required_roles if r.sources}
 
     def pinned_phases(self) -> dict[str, list[PhaseId]]:
         """Required role id -> phases the pack pinned for it."""
@@ -137,6 +153,8 @@ class AgentSpec(BaseModel):
     system_prompt: str
     # Phases this agent takes part in. The creator tags experts; code sets chair and critic.
     phases: list[PhaseId] = Field(default_factory=list)
+    # Pack files this agent's turns include (resolved paths). Set by code from the pack, not the creator.
+    sources: list[str] = Field(default_factory=list)
 
 
 class Roster(BaseModel):

@@ -160,6 +160,7 @@ def _user_message(config: BootstrapConfig, files: dict[str, str], hints: TeamHin
         required = "\n".join(
             f"- id `{r.id}`: {r.description}"
             + (f" [phases fixed by the pack: {', '.join(r.phases)}; return exactly these]" if r.phases else "")
+            + (f" [documents it gets in every turn: {', '.join(r.sources)}]" if r.sources else "")
             for r in hints.required_roles
         )
     else:
@@ -175,6 +176,7 @@ def _user_message(config: BootstrapConfig, files: dict[str, str], hints: TeamHin
 - Number of agents: between {hints.min_agents} and {hints.max_agents}, inclusive.
 - Agents that must exist, with exactly these ids:
 {required}
+- Documents every agent gets in every turn: {", ".join(hints.shared_sources) or "(none)"}
 - Extra instructions from the pack author: {hints.instructions.strip() or "(none)"}
 
 ## Domain pack
