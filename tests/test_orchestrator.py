@@ -232,6 +232,8 @@ def common(phase: str, step: str, agent: str, user: str, r: dict[str, Any]) -> N
     if step in ("drafts", "revise"):
         r["numbers"] = [number("p1", 1.0, f"{agent} plan figure")]
         _set_number_refs(r["section"], "p1")
+        if "competitor_prices" in r["section"]:
+            r["section"]["competitor_prices"]["gap"] = "No comparable retail price in the data."
     if step == "normalize":
         r["numbers"] = [number("n1", 2.0, "budget")]
         r["brief"]["number_ids"] = ["n1"]
@@ -425,6 +427,7 @@ def test_full_run(tmp_path):
     assert plan["finance"]["capex"]["label"] == "unit_economics plan figure"
     assert plan["capacity_target"]["kind"] == "fact" and plan["capacity_target"]["why"] == "text"
     assert plan["packaging"]["pack_size"]["id"].endswith(".p1") and plan["owners"]["capex"] == "unit_economics"
+    assert plan["finance"]["competitor_prices"] == [] and plan["finance"]["competitor_prices_gap"] == "No comparable retail price in the data."
     assert state.outputs == ["verdict.json", "plan.json", "agent_log.jsonl", "brief.md"]
     for doc in (verdict, plan):
         check_no_bare_numbers(doc)
@@ -441,6 +444,7 @@ def test_full_run(tmp_path):
     brief = (tmp_path / "brief.md").read_text()
     assert "**Verdict: Valid with changes.**" in brief and "## Changes needed" in brief and "**Lab tests**" in brief
     assert "## Plan at a glance" in brief and "I1" not in brief
+    assert "**Competitor prices:** none in the data (No comparable retail price in the data.)" in brief
 
     # Pools: every agent's earlier request is an exact prefix of its next one, and a rejected
     # reply never enters a pool.
@@ -1023,3 +1027,89 @@ def test_lint_small_figures_with_units_need_a_citation():
     assert lint("Costs $7 per pack.", "x", max_words=40)
     assert lint("Cost is 7 USD.", "x", max_words=40, cited=[7.0]) == []
     assert lint("Run 3 tests in 2 labs since 2024.", "x", max_words=40) == []
+
+
+# --- the plan fields' contract: one rule per text, typed claims and prices ---------------------
+
+
+def _filled(schema: dict[str, Any]) -> Any:
+    """Like `minimal`, but every list has one item and every nullable text is a string."""
+    if "anyOf" in schema:
+        return _filled(next(o for o in schema["anyOf"] if o != {"type": "null"}))
+    if schema.get("type") == "array":
+        return [_filled(schema["items"])]
+    if schema.get("type") == "object":
+        return {k: _filled(v) for k, v in schema["properties"].items()}
+    return minimal(schema)
+
+
+def _at(node: Any, path: str) -> tuple[Any, Any]:
+    """(parent, key) of a dotted path with [k] indexes, below its first part."""
+    parts = re.findall(r"\.(\w+)|\[(\d+)\]", path[path.index("."):])
+    keys = [int(i) if i else name for name, i in parts]
+    for k in keys[:-1]:
+        node = node[k]
+    return node, keys[-1]
+
+
+def test_every_text_rule_is_shown_to_the_model_and_checked():
+    from tai.orchestrator.phases import PLAN_FIELDS
+    from tai.run.schema import Decision, PlanOutline, prose_fields, section_model
+
+    state = RunState(run_id="t", pack_id="p", idea="x", idea_source="text")
+    state.numbers["t001.n1"] = LedgerNumber(id="t001.n1", label="price", value=4.5, unit="USD", kind="fact", source="data/notes.md", by_agent="x", turn=1)
+    for key, model in [("section", section_model(PLAN_FIELDS)), ("decision", Decision), ("plan", PlanOutline)]:
+        schema = strict_json_schema(model)
+        sample = _filled(schema)
+        found = prose_fields(model, sample, key)
+        assert found, key
+        for _, where, rule, _ in found:
+            # The model sees the cap ...
+            sub, k = _at(schema, where.replace("[0]", ".items").replace(".", ".properties.").replace(".properties.items", ".items"))
+            assert f"At most {rule.max_words} words." in sub[k]["description"], where
+            # ... and the checker enforces exactly that cap.
+            parent, k = _at(sample, where)
+            parent[k] = " ".join(["word"] * rule.max_words)
+            ok = [e for e in state.check_message({key: sample}, "chair", set(), TurnRules()) if where + " has" in e]
+            parent[k] = " ".join(["word"] * (rule.max_words + 1))
+            bad = [e for e in state.check_message({key: sample}, "chair", set(), TurnRules()) if where + " has" in e]
+            parent[k] = "word"
+            assert not ok and bad and f"keep it to {rule.max_words}" in bad[0], (where, bad)
+
+
+def test_claims_are_typed_and_prices_have_an_honest_gap():
+    from tai.run.schema import section_model
+
+    ids = {a.id for a in ROSTER.agents}
+    state = RunState(run_id="t", pack_id="p", idea="x", idea_source="text")
+    state.numbers["t001.n1"] = LedgerNumber(id="t001.n1", label="price", value=4.5, unit="USD", kind="fact", source="data/notes.md", by_agent="x", turn=1)
+    state.numbers["t001.n2"] = LedgerNumber(id="t001.n2", label="price", value=None, unit="USD", kind="missing", source="none", explanation="a quote", by_agent="x", turn=1)
+    section_model(("claims", "competitor_prices")).model_validate({
+        "claims": {"allowed_claims": [{"claim": "Cleansing face mask powder", "condition": None, "number_ids": []}],
+                   "claims_to_avoid": [{"claim": "Detox", "why": "Unsubstantiated", "number_ids": []}]},
+        "competitor_prices": {"number_ids": [], "gap": "No face-mask price in the data."},
+    })
+
+    def check(prices):
+        return state.check_message({"section": {"competitor_prices": prices}}, "market_pricing", ids, TurnRules())
+
+    assert check({"number_ids": ["t001.n1"], "gap": None}) == []
+    assert check({"number_ids": [], "gap": "No comparable retail price; a shelf check would give it."}) == []
+    assert any("not facts" in e for e in check({"number_ids": ["t001.n2"], "gap": None}))
+    assert any("no price and no `gap`" in e for e in check({"number_ids": [], "gap": None}))
+    # Ids and verdict words in a claim are still caught, on the claim itself.
+    msg = {"section": {"claims": {"allowed_claims": [{"claim": "CONDITIONAL: white clay (t001.n1)", "condition": None, "number_ids": []}], "claims_to_avoid": []}}}
+    errors = " ".join(state.check_message(msg, "market_pricing", ids, TurnRules()))
+    assert "allowed_claims[0].claim uses the verdict word" in errors and "'t001.n1'" in errors
+
+
+def test_an_assumed_money_figure_needs_its_basis():
+    ids = {a.id for a in ROSTER.agents}
+    state = RunState(run_id="t", pack_id="p", idea="x", idea_source="text")
+
+    def check(source):
+        n = {"id": "n1", "label": "price per pack", "value": 3.0, "unit": "USD/pack", "kind": "assumption", "source": source, "explanation": "below competitors"}
+        return state.check_message({"numbers": [n], "section": {"price_per_unit": {"number_id": "n1"}}}, "market_pricing", ids, TurnRules())
+
+    assert any("must say in its `source`" in e for e in check("none"))
+    assert check("competitor prices t001.n1, t001.n3") == []

@@ -59,7 +59,7 @@ Everything else (per-model notes, `work_types`, `escalation_to_strongest`, `rule
   - how to tag phases and give the speaking `order`;
   - how to pick models, including the 128K context the chair and critic need;
   - the token floors per reasoning effort;
-  - the rules every system prompt must follow: state the scope explicitly and tell the agent to leave everything else alone; for an expert, **without naming other agents or saying that they exist**; name the agent's primary files; for an expert, say it works with the chair only; label every number; invent nothing; contact no one; answer in the requested structure. The prompts should be 150–400 words.
+  - the rules every system prompt must follow: state the scope explicitly and tell the agent to leave everything else alone; for an expert, **without naming other agents or saying that they exist**; name the agent's primary files; for an expert, say it works with the chair only; label every number; invent no fact or supplier (a figure the data lacks is a labelled assumption with its basis, or missing); contact no one; answer in the requested structure. The prompts should be 150–400 words.
 - **User** (`_user_message`): the catalog text, the team constraints (count, required roles with their pinned phases and primary files, shared primary files, the pack's `instructions`), then **every pack file in full**, `data/` included.
 - **Schema** (`roster_schema`): `{team_rationale, agents[], order}`. Each agent has `id, name, role, model (enum), model_rationale, max_tokens, reasoning_effort (enum), system_prompt, phases (enum)`. `order` has one list of expert ids per taggable phase (`screen`, `debate`, `plan`).
 

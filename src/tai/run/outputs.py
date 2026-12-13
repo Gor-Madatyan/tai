@@ -256,6 +256,7 @@ def write_plan(
         return ref if ref else not_delivered(name, owners.get(name))
 
     fmt, claims, target = field["packaging_format"], field["claims"], field["capacity_target"]
+    prices = field["competitor_prices"] or {"number_ids": [], "gap": None}
     doc = {
         "input_id": state.input_id,
         "verdict": state.verdict_label,
@@ -274,7 +275,9 @@ def write_plan(
         "finance": {
             "cost_per_unit": number(field["cost_per_unit"], "cost_per_unit"),
             "price_per_unit": number(field["price_per_unit"], "price_per_unit"),
-            "competitor_prices": (field["competitor_prices"] or {"number_ids": []}),
+            "competitor_prices": {"number_ids": prices["number_ids"]},
+            # Why the list is empty (or what it lacks), in the planner's words; null when it is complete.
+            "competitor_prices_gap": prices["gap"],
             "capex": number(field["capex"], "capex"),
             "payback_months": number(field["payback_months"], "payback_months"),
         },
@@ -484,9 +487,11 @@ def render_brief(state: RunState, verdict: dict[str, Any], plan: dict[str, Any] 
         out += [f"| {name} | {_value(n)} | {n.get('kind', 'missing')} |" for name, n in rows]
         steps = " → ".join(s["step"] for s in plan["process_steps"]) or "not delivered"
         machines = ", ".join(e["name"] for e in plan["equipment"]) or "not delivered"
-        prices = fin["competitor_prices"]
+        prices = f"{len(fin['competitor_prices'])} from the data" if fin["competitor_prices"] else "none in the data"
+        if fin.get("competitor_prices_gap"):
+            prices += f" ({fin['competitor_prices_gap']})"
         out += ["", f"- **Process:** {steps}", f"- **Equipment:** {machines}", f"- **Pack:** {pack['form'] or 'not delivered'}",
-                f"- **Competitor prices:** {len(prices)} from the data"]
+                f"- **Competitor prices:** {prices}"]
         if plan["summary"]:
             out.append(f"- **Summary:** {plan['summary']['text']}")
     unknowns = verdict["missing_data"]

@@ -31,13 +31,19 @@ from tai.orchestrator.phases import (
     VerdictLabel,
 )
 from tai.run.lint import lint
+from tai.orchestrator.phases import PLAN_FIELDS
 from tai.run.schema import (
     CHAIR_SELF,
+    Decision,
+    Explanation,
     IssueAbout,
     IssueStatus,
     NumberKind,
+    PlanOutline,
     Severity,
     agent_role,
+    prose_fields,
+    section_model,
 )
 
 STATE_FILE = "state.json"
@@ -45,9 +51,8 @@ STATE_FILE = "state.json"
 STANDING = ("open", "answered", "data_gap")
 TYPED_IDEA_SOURCE = "idea text"  # the source of a fact read from an idea typed by a person
 _FILE_IN_SOURCE = re.compile(r"[\w./-]+\.(?:md|csv|txt|json|ya?ml)\b")
-# Word limits of the texts that reach the outputs (see tai.run.lint).
-MAX_WORDS = {"finding": 40, "action": 40, "statement": 40, "summary": 80, "what_happens": 30, "why": 30,
-             "check": 25, "short": 12, "claim": 20}
+# Plan fields whose figure may be a labelled assumption: it must then say what it rests on.
+MONEY_FIELDS = ("price_per_unit", "cost_per_unit", "capex", "payback_months")
 
 
 def now() -> str:
@@ -494,19 +499,16 @@ class RunState(BaseModel):
                 errors.append(f"answer.question_id must be {want!r}")
         banned = roster_ids
         if (decision := msg.get("decision")) is not None:
-            errors += self._decision_errors(decision, rules, own, banned)
+            errors += self._decision_errors(decision, rules)
         if (explanation := msg.get("explanation")) is not None:
             if not explanation["reasons"]:
                 errors.append("explanation.reasons: give at least one reason")
             for k, r in enumerate(explanation["reasons"]):
                 if not r["number_ids"]:
                     errors.append(f"explanation.reasons[{k}] cites no number; cite the numbers it relies on")
-                errors += self._lint(r["finding"], f"explanation.reasons[{k}].finding", "finding", r["number_ids"], own, banned)
         if (section := msg.get("section")) is not None:
-            errors += self._section_errors(section, rules, own, banned)
-        if (plan := msg.get("plan")) is not None:
-            errors += self._lint(plan["summary"], "plan.summary", "summary", plan["number_ids"], own, banned)
-        return errors
+            errors += self._section_errors(section, rules, own)
+        return errors + self._prose_errors(msg, own, banned)
 
     def _update_errors(
         self, u: dict[str, Any], agent: str, role: str, rules: TurnRules, own: dict[str, dict[str, Any]]
@@ -552,24 +554,24 @@ class RunState(BaseModel):
     def _values(self, ids: list[str], own: dict[str, dict[str, Any]]) -> list[float | None]:
         return [own[i]["value"] if i in own else self.numbers[i].value for i in ids if i in own or i in self.numbers]
 
-    def _lint(
-        self, text: str, where: str, size: str, cited: list[str], own: dict[str, dict[str, Any]], banned: set[str],
-        **kw: Any,
-    ) -> list[str]:
-        return lint(text, where, max_words=MAX_WORDS[size], cited=self._values(cited, own), banned_ids=banned, **kw)
-
-    def _section_errors(
-        self, section: dict[str, Any], rules: TurnRules, own: dict[str, dict[str, Any]], banned: set[str]
-    ) -> list[str]:
+    def _prose_errors(self, msg: dict[str, Any], own: dict[str, dict[str, Any]], banned: set[str]) -> list[str]:
+        """The wording checks (tai.run.lint) on every output text of the reply, each against the
+        rule declared on its field (tai.run.schema.text) and the numbers cited next to it."""
+        models: dict[str, Any] = {"decision": Decision, "explanation": Explanation, "plan": PlanOutline}
+        if isinstance(msg.get("section"), dict):
+            models["section"] = section_model(tuple(f for f in PLAN_FIELDS if f in msg["section"]))
         errors: list[str] = []
-        L = self._lint
-        for k, st in enumerate(section.get("process_steps", [])):
-            where = f"section.process_steps[{k}]"
-            errors += L(st["step"], f"{where}.step", "short", st["number_ids"], own, banned)
-            errors += L(st["what_happens"], f"{where}.what_happens", "what_happens", st["number_ids"], own, banned)
-            errors += L(st["machine_type"], f"{where}.machine_type", "short", [], own, banned, quantities=False)
+        for key, model in models.items():
+            for text, where, rule, cited in prose_fields(model, msg.get(key), key):
+                errors += lint(
+                    text, where, max_words=rule.max_words, cited=self._values(cited, own), banned_ids=banned,
+                    hedges=rule.hedges, quantities=rule.quantities,
+                )
+        return errors
+
+    def _section_errors(self, section: dict[str, Any], rules: TurnRules, own: dict[str, dict[str, Any]]) -> list[str]:
+        errors: list[str] = []
         for k, eq in enumerate(section.get("equipment", [])):
-            errors += L(eq["name"], f"section.equipment[{k}].name", "short", [], own, banned, quantities=False)
             data_id = (eq["data_id"] or "").strip()
             if data_id and rules.files and not any(data_id in text for p, text in rules.files.items() if p.startswith("data/")):
                 errors.append(f"section.equipment[{k}].data_id {data_id!r} is not in the data; use null for a machine the data does not list")
@@ -579,19 +581,23 @@ class RunState(BaseModel):
                     "section.capacity_target: the target cannot be missing; where the data does not fix it, "
                     "choose one as a labelled `assumption` and say why"
                 )
-            errors += L(target["why"], "section.capacity_target.why", "why", [target["number_id"]], own, banned)
-        for k, qc in enumerate(section.get("quality_checks", [])):
-            errors += L(qc["check"], f"section.quality_checks[{k}].check", "check", qc["number_ids"], own, banned)
-        if (fmt := section.get("packaging_format")) is not None:
-            errors += L(fmt["form"], "section.packaging_format.form", "short", [], own, banned, quantities=False)
-        if (claims := section.get("claims")) is not None:
-            for key in ("allowed_claims", "claims_to_avoid"):
-                for k, c in enumerate(claims[key]):
-                    errors += L(c, f"section.claims.{key}[{k}]", "claim", [], own, banned, hedges=False, quantities=False)
         if (prices := section.get("competitor_prices")) is not None:
             bad = [i for i in prices["number_ids"] if self._kinds([i], own) != ["fact"]]
             if bad:
-                errors.append(f"section.competitor_prices: {bad} are not facts; a competitor price is a fact read from a row of the data")
+                errors.append(
+                    f"section.competitor_prices: {bad} are not facts; list only prices read from rows of the data, "
+                    "and when there are none, leave `number_ids` empty and say so in `gap`"
+                )
+            if not prices["number_ids"] and not (prices["gap"] or "").strip():
+                errors.append("section.competitor_prices: no price and no `gap`; say which comparable price the data lacks")
+        for f in MONEY_FIELDS:
+            ref = (section.get(f) or {}).get("number_id")
+            n = own.get(ref) if ref in own else (self.numbers[ref].model_dump() if ref in self.numbers else None)
+            if n is not None and n["kind"] == "assumption" and n["source"].strip().lower() in ("", "none"):
+                errors.append(
+                    f"section.{f}: an assumed figure must say in its `source` the numbers or files it rests on "
+                    "(e.g. the competitor prices it is set against); with no basis at all it is `missing`"
+                )
         return errors
 
     def _note_errors(self, notes: list[dict[str, Any]], roster_ids: set[str], rules: TurnRules, where: str) -> list[str]:
@@ -610,9 +616,7 @@ class RunState(BaseModel):
                     )
         return errors
 
-    def _decision_errors(
-        self, d: dict[str, Any], rules: TurnRules, own: dict[str, dict[str, Any]], banned: set[str]
-    ) -> list[str]:
+    def _decision_errors(self, d: dict[str, Any], rules: TurnRules) -> list[str]:
         errors = []
         got = [p["agent"] for p in d["positions"]]
         if sorted(got) != sorted(rules.positions_for):
@@ -642,12 +646,6 @@ class RunState(BaseModel):
                 errors.append(f"decision.changes: together they must cite every standing blocking issue; missing {missing}")
         elif d["changes"]:
             errors.append(f"decision.changes must be empty: the label is {label}")
-        for k, r in enumerate(d["reasons"]):
-            errors += self._lint(r["finding"], f"decision.reasons[{k}].finding", "finding", r["number_ids"], own, banned)
-        for k, c in enumerate(d["changes"]):
-            errors += self._lint(c["action"], f"decision.changes[{k}].action", "action", c["number_ids"], own, banned)
-        for k, p in enumerate(d["positions"]):
-            errors += self._lint(p["statement"], f"decision.positions[{k}].statement", "statement", p["number_ids"], own, banned)
         return errors
 
     def apply_turn(self, record: TurnRecord, msg: dict[str, Any]) -> dict[str, Any]:

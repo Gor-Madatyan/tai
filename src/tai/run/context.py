@@ -29,16 +29,23 @@ from tai.run.state import Issue, LedgerNumber, Pool, Question, RunState, TurnRec
 RULES = """\
 - Reply with one JSON object that matches the response schema. No text outside it.
 - Write in English, even when the input or the documents are in Russian.
-- Use only the idea text, the documents and what you are told in this conversation. Do not \
-invent facts, suppliers, prices or figures. Where data is missing, say so: add a number with \
-kind `missing` and say in `explanation` which test, quote or data would give it.
+- Use only the idea text, the documents and what you are told in this conversation. Never \
+invent a fact or a supplier: a `fact` comes only from a document or the idea text. Where a figure \
+is needed and the data lacks it, you may estimate it as an `assumption`: say in `explanation` why \
+this value, and in `source` the numbers or files it rests on (e.g. a price set against cited \
+competitor prices). An assumption is never presented as a fact, never stands in for a test \
+result, and never settles an issue: a gap only data can close stays a data gap. Where there is \
+no defensible basis, add the number with kind `missing` and say in `explanation` which test, \
+quote or data would give it.
 - Every number you state goes into `numbers` with a short local id (n1, n2, ...; code turns it \
 into a ledger id), value, unit, kind, source and explanation. A `fact` names the pack file and \
 the row, id or section it is read from; code checks that the file exists. A figure no file \
 states is an `inference` (explanation: how it is worked out), an `assumption` (explanation: why \
 this value) or `missing`. Claims and payload fields refer to numbers by id in `number_ids`; to \
 reuse a number that already has a ledger id (e.g. t003.n1), cite that id instead of adding it again.
-- Raise a problem as an issue; change an issue's status only with evidence. Refer to issues by id (I1, I2, ...).
+- Raise a problem as an issue; change an issue's status only with evidence. Cite issues in \
+`issue_ids` and numbers in `number_ids` (I2, t003.n1). Texts that reach the outputs (reasons, \
+changes, positions, plan fields) never write an id: their field descriptions say so.
 - Stay in your own area, as your system prompt defines it.
 - Never suggest contacting any company or supplier named in the data."""
 

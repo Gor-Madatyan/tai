@@ -157,16 +157,16 @@ A reply that is not valid JSON is a **broken completion**, not a misunderstandin
   - changes for `not_valid` or `valid`;
   - a reason or change citing a record issue;
 - **`explanation`:** no reason, or a reason that cites no number;
-- **`section`:** a `missing` capacity target (choose a labelled assumption instead); a competitor price that is not a `fact`; an equipment `data_id` that appears in no data file;
-- **wording** in selected output fields, excluding issue details and the critic’s opinion. The checked fields include reasons' findings, changes' actions, positions' statements, the plan summary and the plan fields' texts. [run/lint.py](../src/tai/run/lint.py) rejects:
+- **`section`:** a `missing` capacity target (choose a labelled assumption instead); a competitor price that is not a `fact`; no competitor price and no `gap` saying which comparable price the data lacks; an `assumption` for price, cost, CAPEX or payback whose `source` is empty or `none` (it must name the numbers or files it rests on); an equipment `data_id` that appears in no data file;
+- **wording** in every output text, excluding issue details and the critic’s opinion. An output text is a field declared with `text(what, Prose(...))` in [schema.py](../src/tai/run/schema.py): its rule (word cap, hedges, figures) is written once, and the description the model sees and the check are both built from it. `prose_fields` finds every such field in a reply (reasons' findings, changes' actions, positions' statements, the plan summary and every text in the plan fields), and each is checked against the numbers cited next to it (`number_ids` or `number_id`). A test asserts that every cap the checker enforces is in the schema the model gets. [run/lint.py](../src/tai/run/lint.py) rejects:
   - verdict words (valid, not valid, conditional, ...): code sets the label;
   - internal ids in the text (ledger ids, issue and question ids, agent ids): they belong in the id lists;
   - hedging (may, might, possibly, likely, ...);
   - Cyrillic;
-  - more words than the field allows (40 for a finding, action or statement, 80 for the summary);
+  - more words than the field allows: 40 for a finding, action or statement; 80 for the plan summary; 30 for a step's `what_happens`, a capacity `why` and a price `gap`; 25 for a quality check; 20 for a claim's `condition` or `why`; 15 for the claim itself; 12 for a name (machine, pack form); 8 for a step name;
   - a quantity that is not the value of a number the text cites. Integers up to 10 (counts), years, and codes such as GOST 33487-2015 or EQ-0015 are exempt, unless a money or physical unit goes with the figure: `7 USD`, `$7` and `25kg` need a cited number.
 
-  Claims skip the hedge and quantity checks, and names and machine types skip the quantity check. Every wording problem starts with `wording:`.
+  The claim wording itself skips the hedge and quantity checks, a claim's `condition` and `why` skip the hedge check, and names skip the quantity check. Every wording problem starts with `wording:`.
 
 Besides `normalize_message`, two safety nets fix rather than reject: `fill_title` derives a missing issue title from the detail, and the token floor raises small budgets (`apply_token_floors` at bootstrap, and again at every turn, so older rosters get it too). The floors are 4000, 8000 and 12000 tokens for low, medium and high reasoning effort: expert turns of 4–8K completion tokens are normal, and a cut-off reply costs a whole retry.
 

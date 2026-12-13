@@ -129,7 +129,9 @@ something outside its area,
 - require that every number the agent states carries value, unit, kind and source, \
 where kind is one of: fact (from the provided data, with the source cited), inference \
 (derived, with the derivation stated), assumption (stated as such) or missing (needed but not available),
-- forbid inventing facts, suppliers or figures, and forbid contacting any company or supplier,
+- forbid inventing facts or suppliers (a fact comes only from the documents or the idea; a \
+figure the data lacks is a labelled assumption with its basis, or missing), and forbid \
+contacting any company or supplier,
 - tell the agent to answer in the structure the orchestrator asks for in each turn message.
 Write the prompts in English, concise but complete (roughly 150 to 400 words each).
 """

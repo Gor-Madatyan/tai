@@ -15,7 +15,7 @@ when the turn is applied, so every number in the run has exactly one {value, uni
 """
 
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
@@ -41,6 +41,82 @@ CHAIR_SELF = "chair"  # route target: the chair answers the question itself
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+# --- texts that reach the outputs ----------------------------------------------------------------
+#
+# A text field that reaches verdict.json, plan.json or brief.md is declared with `text()`. Its rule
+# (`Prose`) is written once: `text()` turns it into the description the model sees, and
+# `prose_fields` finds every such field in a reply so that tai.run.lint checks it against the same
+# rule. A figure in such a text is checked against the `number_ids` (or `number_id`) next to it.
+
+
+@dataclass(frozen=True)
+class Prose:
+    """The wording rule of one output text (see tai.run.lint)."""
+
+    max_words: int
+    hedges: bool = True  # no "may", "might", "likely" ...
+    quantities: bool = True  # every figure is the value of a cited number
+
+
+def text(what: str, rule: Prose, *, optional: bool = False) -> Any:
+    """The type of an output text field: a str (or null, if `optional`), with its description built
+    from `rule`."""
+    rules = [f"At most {rule.max_words} words. Plain English, no verdict words (valid, not valid, conditional)"]
+    if rule.hedges:
+        rules.append("no hedging (may, might, likely)")
+    rules.append("no issue, number or agent ids in the text: cite them in the id lists")
+    tail = ", ".join(rules) + "."
+    if rule.quantities:
+        tail += " A figure in the text must be the value of a number you cite."
+    return Annotated[str | None if optional else str, Field(description=f"{what} {tail}"), rule]
+
+
+def prose_fields(model: type[BaseModel], data: Any, where: str) -> list[tuple[str, str, Prose, list[str]]]:
+    """Every output text in `data` (validated against `model`): (text, where, rule, cited number ids)."""
+    out: list[tuple[str, str, Prose, list[str]]] = []
+    if not isinstance(data, dict):
+        return out
+    cited = list(data.get("number_ids") or []) + ([data["number_id"]] if isinstance(data.get("number_id"), str) else [])
+    for name, info in model.model_fields.items():
+        value = data.get(name)
+        rule = next((m for m in info.metadata if isinstance(m, Prose)), None)
+        if rule is not None:
+            if isinstance(value, str):
+                out.append((value, f"{where}.{name}", rule, cited))
+            continue
+        sub = _submodel(info.annotation)
+        if sub is None or value is None:
+            continue
+        if isinstance(value, list):
+            for k, item in enumerate(value):
+                out += prose_fields(sub, item, f"{where}.{name}[{k}]")
+        else:
+            out += prose_fields(sub, value, f"{where}.{name}")
+    return out
+
+
+def _submodel(annotation: Any) -> type[BaseModel] | None:
+    """The model inside `X`, `X | None` or `list[X]`, if any."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return annotation
+    if get_origin(annotation) in (list, Union) or type(annotation).__name__ == "UnionType":
+        for arg in get_args(annotation):
+            if (found := _submodel(arg)) is not None:
+                return found
+    return None
+
+
+FINDING, ACTION, STATEMENT = Prose(40), Prose(40), Prose(40)
+SUMMARY = Prose(80)
+STEP_NAME = Prose(8)
+WHAT_HAPPENS, WHY = Prose(30), Prose(30)
+CHECK = Prose(25)
+NAME = Prose(12, quantities=False)  # names: machines, pack forms (sizes and models are not figures)
+CLAIM = Prose(15, hedges=False, quantities=False)  # the label wording itself
+CLAIM_NOTE = Prose(20, hedges=False)  # a claim's condition or why ("may exceed cosmetic status" is a fair reason)
+GAP = Prose(30)
 
 
 # --- envelope ----------------------------------------------------------------------------------
@@ -245,15 +321,8 @@ class FinalAnswer(_Strict):
     leaning: VerdictLabel = Field(description="Where you stand now, from your area only.")
 
 
-_PLAIN = (
-    " Plain English, no hedging (may, might, likely), no verdict words (valid, not valid, "
-    "conditional), no issue, number or agent ids in the text: cite them in the id lists. A figure "
-    "in the text must be the value of a number you cite."
-)
-
-
 class Reason(_Strict):
-    finding: str = Field(description="What the record shows, in at most 40 words." + _PLAIN)
+    finding: text("What the record shows.", FINDING)
     issue_ids: list[str] = Field(description="The issues this finding is about.")
     number_ids: list[str] = Field(description="Ledger ids of the numbers it relies on.")
 
@@ -269,7 +338,7 @@ class Change(_Strict):
             "volume, price, budget)."
         )
     )
-    action: str = Field(description="What to do, as one instruction of at most 40 words." + _PLAIN)
+    action: text("What to do, as one instruction.", ACTION)
     issue_ids: list[str] = Field(description="The issues this change settles (at least one).")
     number_ids: list[str] = Field(description="Ledger ids of the numbers it would establish or relies on.")
 
@@ -277,7 +346,7 @@ class Change(_Strict):
 class StancePosition(_Strict):
     agent: str = Field(description="Id of a debate expert.")
     stance: VerdictLabel = Field(description="The label this expert's final answer leans to.")
-    statement: str = Field(description="Its final position, in at most 40 words." + _PLAIN)
+    statement: text("Its final position.", STATEMENT)
     issue_ids: list[str]
     number_ids: list[str]
 
@@ -298,45 +367,66 @@ class Explanation(_Strict):
 
 
 class ProcessStep(_Strict):
-    step: str = Field(description="Name of the step, at most 8 words.")
-    what_happens: str = Field(description="What happens in it, at most 30 words." + _PLAIN)
-    machine_type: str = Field(description="The type of machine, e.g. 'Raymond mill', or 'none'.")
+    step: text("Name of the step.", STEP_NAME)
+    what_happens: text("What happens in it.", WHAT_HAPPENS)
+    machine_type: text("The type of machine, e.g. 'Raymond mill', or 'none'.", NAME)
     number_ids: list[str] = Field(description="Numbers this step relies on (temperatures, sizes, rates).")
 
 
 class EquipmentItem(_Strict):
-    name: str = Field(description="The machine, as the data names it, or a generic type.")
+    name: text("The machine, as the data names it, or a generic type.", NAME)
     data_id: str | None = Field(description="Its id in the data (e.g. EQ-0015, PL-0001), or null if it is not in the data.")
     number_id: str = Field(description="The number for its capacity (kind missing when unknown).")
 
 
 class CapacityTarget(_Strict):
     number_id: str = Field(description="The target output per day or per year: fact, inference or a labelled assumption, never missing.")
-    why: str = Field(description="Why this target, in at most 30 words." + _PLAIN)
+    why: text("Why this target.", WHY)
 
 
 class QualityCheck(_Strict):
-    check: str = Field(description="What is tested, in at most 25 words." + _PLAIN)
+    check: text("What is tested.", CHECK)
     stage: Literal["raw_material", "in_process", "finished_product"]
     number_ids: list[str] = Field(description="Limits or results it relies on.")
 
 
 class PackagingFormat(_Strict):
-    form: str = Field(description="The pack form, e.g. 'zip doy-pack', 'PP bag'.")
+    form: text("The pack form only, e.g. 'zip doy-pack', 'PP bag 25 kg'. Open questions go in issues, not here.", NAME)
     number_id: str = Field(description="The number for the pack size.")
 
 
+class AllowedClaim(_Strict):
+    claim: text("The wording the label may use.", CLAIM)
+    condition: text(
+        "What must be true before the label may use it (a test passed, a document obtained); null if nothing.", CLAIM_NOTE,
+        optional=True,
+    )
+    number_ids: list[str] = Field(description="Numbers the claim or its condition rests on. Empty if none.")
+
+
+class AvoidedClaim(_Strict):
+    claim: text("The wording the label must not use.", CLAIM)
+    why: text("Why not.", CLAIM_NOTE)
+    number_ids: list[str] = Field(description="Numbers the reason rests on. Empty if none.")
+
+
 class Claims(_Strict):
-    allowed_claims: list[str] = Field(description="Claims the label may make, each backed by the data or a test the plan includes.")
-    claims_to_avoid: list[str] = Field(description="Claims the label must not make, each with why in a few words.")
+    allowed_claims: list[AllowedClaim] = Field(description="Claims the label may make, each with its condition.")
+    claims_to_avoid: list[AvoidedClaim] = Field(description="Claims the label must not make, each with why.")
+
+
+class CompetitorPrices(_Strict):
+    number_ids: list[str] = Field(
+        description="Competitor prices read from rows of the data: `fact` numbers only, one per product. Empty if the data has none that compares."
+    )
+    gap: text(
+        "When `number_ids` is empty: which comparable price the data lacks and what would give it; else null.", GAP,
+        optional=True,
+    )
 
 
 class NumberRef(_Strict):
     number_id: str = Field(description="The number for this field (kind missing when it cannot be known yet).")
-
-
-class NumberRefs(_Strict):
-    number_ids: list[str] = Field(description="The numbers for this field, one per item.")
 
 
 PLAN_FIELD_MODELS: dict[str, tuple[Any, str]] = {
@@ -347,7 +437,7 @@ PLAN_FIELD_MODELS: dict[str, tuple[Any, str]] = {
     "packaging_format": (PackagingFormat, "The pack form and pack size."),
     "claims": (Claims, "What the label may claim and must avoid."),
     "price_per_unit": (NumberRef, "The selling price per unit (per pack or per kg; say which in the unit)."),
-    "competitor_prices": (NumberRefs, "Competitor prices from the data, each a fact with its row."),
+    "competitor_prices": (CompetitorPrices, "Competitor prices from the data, or the gap when there are none."),
     "cost_per_unit": (NumberRef, "The full cost per unit, in the same unit as the price."),
     "capex": (NumberRef, "The investment the line needs."),
     "payback_months": (NumberRef, "Months until the investment is paid back."),
@@ -356,7 +446,7 @@ assert tuple(PLAN_FIELD_MODELS) == PLAN_FIELDS
 
 
 class PlanOutline(_Strict):
-    summary: str = Field(description="The plan in at most 80 words." + _PLAIN)
+    summary: text("The plan.", SUMMARY)
     number_ids: list[str] = Field(description="Ledger ids of the numbers the summary states.")
 
 
@@ -509,9 +599,12 @@ _STEPS: list[StepSpec] = [
     StepSpec(
         PhaseId.PLAN, "drafts", "expert",
         "Fill the plan fields you own (the fields of `section`), from your area only. Every figure "
-        "is a labelled number. A design choice the data does not fix (capacity target, pack size, "
-        "shifts) may be an `assumption` with why; a price, cost or test result is never an "
-        "assumption: where the data lacks it, it is `missing`, with what would give it." + _PLAN_SCOPE,
+        "is a labelled number. A figure the data does not give (capacity target, pack size, price, "
+        "cost, CAPEX, payback) may be a labelled `assumption`: why this value, and in `source` the "
+        "numbers it rests on (a price set against the cited competitor prices, a cost built from "
+        "cited equipment and input figures). Work a figure out from other numbers as an `inference` "
+        "where you can (payback from price, cost, volume and CAPEX). A test result is never an "
+        "assumption, and a figure with no defensible basis is `missing`, with what would give it." + _PLAN_SCOPE,
         "section", None,
     ),
     StepSpec(

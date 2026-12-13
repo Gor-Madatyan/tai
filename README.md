@@ -167,7 +167,7 @@ The orchestrator ([src/tai/run/orchestrator.py](src/tai/run/orchestrator.py)) ru
 A run writes the brief's four files, all built by code from the run state:
 
 - **`verdict.json`**: `input_id`, `verdict`, `reasons` (each `{effect, finding, numbers}`), `blocking_issues`, `changes_needed` (each `{type, action, issue_ids, numbers}`), `agents`, `rounds`. It also has `method` (`chair` or `screen_fail`), `positions`, `minor_issues`, `missing_data`, `screen_fails`, `critic_final_opinion` and `final_question`.
-- **`plan.json`** (none for `not_valid`): `process_steps`, `equipment` (with capacity), `capacity_target` (with why), `packaging` (form, pack size, allowed claims, claims to avoid), `finance` (cost and price per unit, competitor prices, CAPEX, payback months), `quality_checks`, and `fields_not_delivered`.
+- **`plan.json`** (none for `not_valid`): `process_steps`, `equipment` (with capacity), `capacity_target` (with why), `packaging` (form, pack size, allowed claims with their conditions, claims to avoid with why), `finance` (cost and price per unit, competitor prices or the gap when the data has none, CAPEX, payback months; a figure the data lacks may be a labelled assumption with its basis), `quality_checks`, and `fields_not_delivered`.
 - **`agent_log.jsonl`**: one line per message: time, agent, to, message, cites.
 - **`brief.md`**: one page for a manager.
 
