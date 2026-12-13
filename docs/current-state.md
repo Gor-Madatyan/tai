@@ -72,7 +72,7 @@ How the prompt grows over the run (P04, prompt tokens per attempt):
 | t039 | plan/drafts | 54.2K |
 | t049 | plan/revise | 55.5K |
 
-The largest single prompt in the 12 runs is 58–70K tokens. The handoff quotes up to 86K from earlier runs. Completion tokens are about 6% of the total, so **cost and latency are dominated by input**.
+The largest single prompt in the 12 runs is 58–70K tokens. The previous handoff (`0ff5c39:docs/handoff.md`) quoted up to 86K from earlier runs. Completion tokens are about 6% of the total, so **cost and latency are dominated by input**.
 
 ### What a late prompt is made of
 
@@ -101,7 +101,7 @@ The system prompt adds about 1.2K characters and the JSON schema 3–4K.
 
 ## Quality observations
 
-1. **The verdict barely separates ideas.** 9 of 12 runs are `conditional`, and in each of them every expert voted `conditional`. Each run ended with 10–16 blocking issues open. Most are "data missing": no price, no lab test, no standard named. More data could fix them, but they are marked `blocking`, so the debate never closes them. This is to-do 1 in [handoff.md](handoff.md).
+1. **The verdict barely separates ideas.** 9 of 12 runs are `conditional`, and in each of them every expert voted `conditional`. Each run ended with 10–16 blocking issues open. Most are "data missing": no price, no lab test, no standard named. More data could fix them, but they are marked `blocking`, so the debate never closes them. This is to-do 2 under "To do after the new model works" in [handoff.md](handoff.md).
 2. **The debate never ends early.** In all 10 debated runs, all 3 rounds ran (18 round turns), because some blocking issue was always open. Every expert spoke in every round, whether or not an open issue concerned it.
 3. **The ledger is mostly `missing`.** 41–71 of 76–136 numbers per run are `missing`, inference is rare (1–16), and assumptions are almost never used (1 in all 12 runs). The agents follow "invent nothing" so strictly that `unit_economics` has almost nothing to compute with, and its votes cite 3–6 blocking issues, usually the most of any expert.
 4. **The critic is the most active issue opener** (9–18 issues per run), but in the debate it has no structured payload, and in the plan it gets one review pass with no re-review after `revise`.

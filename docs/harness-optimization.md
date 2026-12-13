@@ -30,7 +30,7 @@ Recommended order: start with 10, so each change can be measured. Then 3 and 1, 
 **Options**, from simplest to most work:
 
 - **Phase window.** Show the current phase's turns in full. Show earlier phases only as each agent's latest position or section plus its vote. The open issues and the ledger already carry the structured facts.
-- **Round window.** In the debate, show the last round in full and only the summaries of earlier rounds. The handoff proposes this.
+- **Round window.** In the debate, show the last round in full and only the summaries of earlier rounds. (The previous handoff proposed this; the planned speaking model in [handoff.md](handoff.md) replaces it with per-agent message pools.)
 - **Relevance window.** Show in full the turns by agents with open issues against the reader, or that answered the reader's requests. Show the rest as summaries.
 
 Where: `_turn_block` and the loop that calls it in [context.py](../src/tai/run/context.py). `TurnRecord.message` already has `summary`, so no state change is needed.
@@ -96,7 +96,7 @@ The plan has a related problem. `revise` targets every planner with *any* open i
 
 **Now:** experts mark missing data (no prices, no lab tests, no named standard) as `blocking`. The debate cannot close such issues, so every expert votes `conditional`, "conditional on getting the data", and 9 of 12 runs are `conditional`. The tally works as designed. The inputs to it do not separate ideas.
 
-**Options** (to-do 1 in [handoff.md](handoff.md); the meaning of `conditional` needs a human decision first):
+**Options** (the meaning of `conditional` is to-do 2 under "To do after the new model works" in [handoff.md](handoff.md); in the planned speaking model the chair decides the verdict and there are no votes):
 
 1. **Prompt only.** Change the `severity` description in [`IssueIn`](../src/tai/run/schema.py#L58) and the `openings` and `rounds` task texts: `blocking` is only for a problem that more data cannot fix, and missing data is `minor` plus a `missing` number. Cheapest; does not change the code rules.
 2. **Schema.** Add an issue `kind` (`defect` vs `data_gap`), so code can tell them apart. Data gaps feed `verdict.conditions` and `open_questions` automatically, and the debate stop rule (lever 5) ignores them.
@@ -112,7 +112,7 @@ Risk: genuinely unknowable ideas end up `valid` or `not_valid` too easily. Keep 
 
 ## 8. Critic structure and re-review
 
-**Now:** in the debate and the plan the critic has no payload, so all of its work is issues and claims. In the plan, the critic reviews the drafts once, and `revise` is never checked (the handoff notes this).
+**Now:** in the debate and the plan the critic has no payload, so all of its work is issues and claims. In the plan, the critic reviews the drafts once, and `revise` is never checked. The planned speaking model in [handoff.md](handoff.md) adds a critic re-review after `revise`.
 
 **Options:**
 
@@ -154,5 +154,5 @@ These are not bugs in the run path, but they mislead a reader, or the creator mo
 | 3 | same | `critic_family_must_differ`, `strong_calls_budget` | Not enforced. Only `models:` (allowlist) and `max_agents_per_model` are checked in `validate_roster`. |
 | 4 | root [README](../README.md#configuration) | "Code reads only the ids under `models:`" | Code also reads `max_agents_per_model` ([config.py](../src/tai/bootstrap/config.py)). |
 | 5 | [pyproject.toml](../pyproject.toml) | Dependencies: fastapi, httpx, pyyaml, uvicorn | `pydantic` is imported directly everywhere but comes in only through fastapi. `description` is still the uv placeholder. |
-| 6 | [handoff.md](handoff.md) | "the largest single prompt was 86K tokens" | The 12 runs now in `outputs/dev/` peak at ~70K. The 86K figure came from earlier runs. |
+| 6 | previous handoff (`0ff5c39:docs/handoff.md`) | "the largest single prompt was 86K tokens" | The 12 runs now in `outputs/dev/` peak at ~70K. The 86K figure came from earlier runs. |
 | 7 | `outputs/dev/2026121308{46,48}*` | | Runs from an older state schema. `GET /runs/{id}` would report them as `running` forever. |

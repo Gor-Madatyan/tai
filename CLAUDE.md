@@ -16,3 +16,11 @@ The agreed core, in short:
 - No bare numbers in `verdict.json` or `plan.json`. Every number is `{value, unit, kind, source}` with kind fact, inference, assumption or missing.
 - Never contact the companies or suppliers named in the data.
 - LLM access goes through OpenRouter (OpenAI-compatible API), not the Anthropic SDK. The `claude-api` skill does not apply.
+
+## Docs and handoff rule
+
+- Always keep `docs/` and `docs/handoff.md` up to date and consistent with the code and with each other. Any change to code, config, the pack format, the API, the run outputs or the to-do list is not done until the docs say the same thing.
+- In the same change, update every affected page: the `docs/` page that explains the behaviour, `docs/README.md` (reading order, glossary, the "as of commit" line) and the root [README](README.md) if the API or run commands changed.
+- `docs/handoff.md` holds status, what was fixed, and the to-do list. Move finished items out of "To do", record what changed, and update the status date.
+- Keep names, numbers and verdicts identical across all docs and the handoff. If a measured number changes, update every place that quotes it.
+- Before reporting a task as finished, check the docs against the change. If something cannot be updated yet, say so in the handoff's to-do list rather than leaving the docs silently wrong.

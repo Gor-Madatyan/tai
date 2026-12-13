@@ -2,7 +2,7 @@
 
 tai is a small engine that runs a team of LLM agents over one product idea and writes a verdict (`valid`, `conditional` or `not_valid`) and, unless the idea is `not_valid`, a build plan. The engine is generic. Domain knowledge lives in a *domain pack* ([domain_packs/bentonite/](../domain_packs/bentonite/)) plus the confidential data pack (`data/`, gitignored). Code runs the process as a fixed state machine. LLMs only fill in structured messages, and code checks those messages and folds them into a shared run state.
 
-These pages describe the system **as of commit `4db158a` (13.12.2026)**. They explain how the code works and why, and what the existing runs in `outputs/dev/` show about its behaviour. The API reference stays in the root [README](../README.md). Status and to-do items stay in [handoff.md](handoff.md).
+These pages describe the system **as of commit `4db158a` (13.12.2026)**. They explain how the code works and why, and what the existing runs in `outputs/dev/` show about its behaviour. The API reference stays in the root [README](../README.md). Status, the decided next change (a sequential, chair-led speaking model, not yet implemented) and to-do items stay in [handoff.md](handoff.md).
 
 ## Reading order
 
