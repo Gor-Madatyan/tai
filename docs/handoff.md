@@ -149,7 +149,7 @@ The handoff's build steps 1–11 are done:
 
 **Routing model result (13.12):** the user confirmed that `perplexity/pplx-decider-v1.3:free` is on OpenRouter; `typesafe/jev-router` is also listed. It is called through OpenRouter's Decisions API (`POST /api/alpha/decisions`; a `choice` question returns `probabilities` and `confidence`). `TAI_ROUTER_MODEL` sets the model and `off` disables it; `TAI_ROUTER_THRESHOLD` defaults to 0.6.
 
-**Caching result (13.12):** OpenRouter's docs say a manual `provider.order` turns sticky routing off. So instead of pinning a provider, every request carries `session_id = <run_id>:<agent>`. Anthropic models get the top-level `cache_control`, and `Usage` records `cached_tokens` and `cache_write_tokens`. Whether a different `response_format` per step breaks the cache could not be checked offline; it is to-do item 1.
+**Caching result (13.12):** OpenRouter's docs say a manual `provider.order` turns sticky routing off. So instead of pinning a provider, every request carries `session_id = <run_id>:<agent>`. Anthropic models get the top-level `cache_control`, and `Usage` records `cached_tokens` and `cache_write_tokens`. Whether a different `response_format` per step breaks the cache could not be checked offline; it is to-do item 2.
 
 ## First smoke runs (13.12)
 
@@ -195,20 +195,42 @@ What they showed:
 - **No stalled call.** The longest turn in the three runs took 28 s. No turn failed and no event was logged.
 - **The chair's moderation is now the largest share of the time:** 145–183 s per run (about 30%).
 - **The old model was faster on wall time** (A 295 s, B 257 s) because its experts spoke at the same time. The new model makes a similar number of calls (43–62 turns against 39–55 for these ideas; about half of them are now the chair's), opens fewer issues (24–39 against 35–41) and has no open blocking issue at the end of any run (12–14 before).
-- **All three are `conditional`**, as in the old model; most missing data now ends as `data_gap` rather than as an open blocking issue. To-do 2 still applies.
+- **All three are `conditional`**, as in the old model; most missing data now ends as `data_gap` rather than as an open blocking issue. To-do 3 still applies.
 - In sample A the chair skipped `raw_material` for the rest of the debate.
 
 ## To do
 
-1. **Cache check on the dev profile (needs the user's approval: paid API calls).**
+1. **Analyze the new-model runs (next; no API calls).** The runs are in `outputs/dev/` (gitignored; each has `state.json`, `verdict.json`, `roster.json`, and `plan.json` when there is a plan):
+
+   | Run dir | What it is |
+   |---|---|
+   | `20261213-141602-sample-c` | first smoke run, screen fail (the trap) |
+   | `20261213-141755-p02-hair-scalp-clay-md` | first smoke run, `not_valid` by the chair; the critic did not confirm the screen fail |
+   | `20261213-142618-p01-face-clay-mask-md` | first smoke run, before the fixes (7 retries) |
+   | `20261213-144023-sample-a` | stopped by the user; only `roster.json`, no state |
+   | `20261213-151802-p01-face-clay-mask-md` | P01 after the fixes |
+   | `20261213-152846-sample-a` | sample A after the fixes |
+   | `20261213-153812-sample-b` | sample B after the fixes |
+
+   All of them use the same roster (smoke profile). To reuse it, pass `--roster outputs/dev/20261213-151802-p01-face-clay-mask-md/roster.json`. The old-model baseline runs (`20261213-08*`, `-09*`) are in the same folder; [current-state.md](current-state.md) measures them. `RunState.load(run_dir)` and `report()` in [scripts/run_idea.py](../scripts/run_idea.py) give the summary.
+
+   What to look at:
+   - **Verdicts.** Are the reasons, conditions and positions sound, and do they cite the right issues and numbers? Why did P01 move from `not_valid` (old tally) to `conditional`, and why did the critic not confirm P02's screen fail? See to-do 3 on the spread.
+   - **The chair.** Are its notes useful and free of agent names to experts? When did it skip an expert (`raw_material` in sample A) or end a phase, and was that right? Its moderation is about 30% of the wall time.
+   - **Questions.** 8 questions after the fixes; the decision model routed 3. Check the probabilities in `state.questions` against the threshold of 0.6, and whether the answers helped the asker.
+   - **Issues.** Most end as `data_gap`. Check that these are real data gaps and not problems closed too easily, and that `resolved` issues were really resolved by the critic.
+   - **Plans.** Quality of the sections, the revisions, and the `open_points`.
+   - **Cost drivers.** Prompt size per agent over a run (the chair's and the critic's pools pass 100K), and cached tokens per agent.
+
+2. **Cache check on the dev profile (needs the user's approval: paid API calls).**
    - The smoke rerun after the fixes is done (table above).
    - On the dev profile (paid DeepSeek): check whether a step change (a new `response_format`) drops the cached tokens, per provider, and report it.
    - Optional, if wall time is still too long: let code skip the chair's moderation after a turn that asked nothing, opened no blocking issue and changed no status. This changes the design (the chair would no longer see every turn as it happens), so it needs the user's decision.
-2. **What `conditional` means.** In the old model, 9 of 12 smoke runs were `conditional`, because agents marked missing data as blocking. The `decide` task now says that missing data alone is a data gap, not a condition. Check the spread in the first runs and tune the task text if needed.
-3. **Tune after the first runs.** Revisit the caps (D5), the router threshold, the moderation prompt (length of the extra text) and the cache TTL. Check that the chair's notes name no agents to experts: rejected attempts show up in `TurnRecord.errors`.
-4. **Deliverable runs.** Ideas A, B, C and P01–P09 with `--out outputs`; each run saves its `roster.json`. Before committing `outputs/<run_id>/`, decide what goes in. `state.json` holds the idea text, quotes from `data/` and every pool, and `data/` must never be made public. The safe default is to commit `verdict.json`, `plan.json` and `roster.json` only. **Waiting for the user's answer.**
-5. **CLAUDE.md wording.** "The orchestrator is code (a state machine)" still holds: code runs the phases and checks every chair decision. But the chair now decides the verdict. Reword it if the user agrees. **Waiting for the user's answer.**
-6. **Merge** branch `speaking-model` into `main` once the first runs look right.
+3. **What `conditional` means.** In the old model, 9 of 12 smoke runs were `conditional`, because agents marked missing data as blocking. The `decide` task now says that missing data alone is a data gap, not a condition. So far every debated run but P02 is `conditional` (P01, A and B, twice for P01). Check the spread across more ideas and tune the task text if needed.
+4. **Tune after the first runs.** Revisit the caps (D5), the router threshold, the moderation prompt (length of the extra text) and the cache TTL. Check that the chair's notes name no agents to experts: rejected attempts show up in `TurnRecord.errors`.
+5. **Deliverable runs.** Ideas A, B, C and P01–P09 with `--out outputs`; each run saves its `roster.json`. Before committing `outputs/<run_id>/`, decide what goes in. `state.json` holds the idea text, quotes from `data/` and every pool, and `data/` must never be made public. The safe default is to commit `verdict.json`, `plan.json` and `roster.json` only. **Waiting for the user's answer.**
+6. **CLAUDE.md wording.** "The orchestrator is code (a state machine)" still holds: code runs the phases and checks every chair decision. But the chair now decides the verdict. Reword it if the user agrees. **Waiting for the user's answer.**
+7. **Merge** branch `speaking-model` into `main` once the first runs look right.
 
 ## How to run
 

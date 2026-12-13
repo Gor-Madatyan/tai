@@ -96,7 +96,7 @@ The plan has a related problem. `revise` targets every planner with *any* open i
 
 **Now:** experts mark missing data (no prices, no lab tests, no named standard) as `blocking`. The debate cannot close such issues, so every expert votes `conditional`, "conditional on getting the data", and 9 of 12 runs are `conditional`. The tally works as designed. The inputs to it do not separate ideas.
 
-**Options** (the meaning of `conditional` is to-do 2 under "To do after the new model works" in [handoff.md](handoff.md); in the planned speaking model the chair decides the verdict and there are no votes):
+**Options** (the meaning of `conditional` is to-do 3 in [handoff.md](handoff.md); in the speaking model the chair decides the verdict and there are no votes):
 
 1. **Prompt only.** Change the `severity` description in [`IssueIn`](../src/tai/run/schema.py#L58) and the `openings` and `rounds` task texts: `blocking` is only for a problem that more data cannot fix, and missing data is `minor` plus a `missing` number. Cheapest; does not change the code rules.
 2. **Schema.** Add an issue `kind` (`defect` vs `data_gap`), so code can tell them apart. Data gaps feed `verdict.conditions` and `open_questions` automatically, and the debate stop rule (lever 5) ignores them.

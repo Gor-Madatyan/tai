@@ -103,4 +103,4 @@ Every run in `outputs/dev/` used the same roster (`roster.json` has the same has
 | market_pricing | 6000 / medium |
 | unit_economics | 8000 / high |
 
-This roster predates the speaking model (it has no `order`, and its prompts mention the other agents). The generated system prompts are short: 1.1–1.3K characters (159–200 words), at the low end of the 150–400 words asked for. A new roster is needed for the first runs of the new model (to-do item 1 in [handoff.md](handoff.md)).
+This roster predates the speaking model (it has no `order`, and its prompts mention the other agents). The generated system prompts are short: 1.1–1.3K characters (159–200 words), at the low end of the 150–400 words asked for. The first runs of the new model used a new roster, bootstrapped on the smoke profile; it is saved as `roster.json` in each of those run directories (see to-do item 1 in [handoff.md](handoff.md)).

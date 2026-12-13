@@ -210,7 +210,7 @@ Checks (D13):
 - **`conditional`** needs at least one condition.
 - **`not_valid`** needs at least one reason that cites an issue or a number.
 
-`state.verdict_method` is `chair` or `screen_fail`. `next_phase` keeps its shape: verdict → plan unless the label is `not_valid`. The `votes` step, `VoteIn`, `Vote` and `tally_votes` are removed. The `decide` task must say when `conditional` applies: concrete conditions the team could meet. Missing data alone is a `data_gap`, not a reason for `conditional`. Tuning this is to-do item 2 in the handoff.
+`state.verdict_method` is `chair` or `screen_fail`. `next_phase` keeps its shape: verdict → plan unless the label is `not_valid`. The `votes` step, `VoteIn`, `Vote` and `tally_votes` are removed. The `decide` task must say when `conditional` applies: concrete conditions the team could meet. Missing data alone is a `data_gap`, not a reason for `conditional`. Tuning this is to-do item 3 in the handoff.
 
 ## Caps
 
