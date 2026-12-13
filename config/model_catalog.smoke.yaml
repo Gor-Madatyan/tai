@@ -1,0 +1,22 @@
+# model_catalog (smoke profile): plumbing tests and CI. No real analysis; assert only on schema and state machine.
+# Select with AGENT_MODEL_PROFILE=smoke. Every agent, Critic included, uses the free Meta model.
+
+models:
+  meta/muse-ember-1.1:free:
+    family: meta
+    tier: free
+    price_usd_per_mtok: {input: 0, output: 0}
+    context_tokens: 1048576
+    tools: yes
+    strict_json_schema: yes
+    good_at: [plumbing tests]
+
+rules:
+  - smoke_profile: every agent, Critic included, uses meta/muse-ember-1.1:free. The family-independence rule is waived here.
+
+default_mapping:
+  all_roles: meta/muse-ember-1.1:free
+  crew_picker: meta/muse-ember-1.1:free
+
+fallback_chain:
+  default: [meta/muse-ember-1.1:free]

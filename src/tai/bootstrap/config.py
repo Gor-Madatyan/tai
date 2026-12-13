@@ -1,7 +1,9 @@
 """Bootstrap settings.
 
 AGENT_CREATOR_MODEL   OpenRouter model id that designs the agent team.
-AGENT_MODEL_CATALOG   Path to the model catalog YAML (default: config/model_catalog.yaml).
+AGENT_MODEL_PROFILE   Picks a catalog by profile: prod (default) = config/model_catalog.yaml,
+                      otherwise config/model_catalog.<profile>.yaml (dev, smoke).
+AGENT_MODEL_CATALOG   Explicit path to the model catalog YAML. Wins over AGENT_MODEL_PROFILE.
 
 The catalog has no fixed schema. Code reads only the ids under `models:` (the allowlist) and the
 optional `max_agents_per_model:` mapping (model id -> hard cap on agents using it).
@@ -16,7 +18,20 @@ from typing import Any
 
 import yaml
 
-DEFAULT_CATALOG_PATH = "config/model_catalog.yaml"
+CATALOG_DIR = "config"
+DEFAULT_CATALOG_PATH = f"{CATALOG_DIR}/model_catalog.yaml"
+PROD_PROFILE = "prod"
+
+
+def catalog_path_from_env() -> str:
+    if explicit := os.environ.get("AGENT_MODEL_CATALOG", "").strip():
+        return explicit
+    profile = os.environ.get("AGENT_MODEL_PROFILE", "").strip().lower()
+    if not profile or profile == PROD_PROFILE:
+        return DEFAULT_CATALOG_PATH
+    if not profile.isidentifier():
+        raise BootstrapConfigError(f"AGENT_MODEL_PROFILE {profile!r} is not a valid profile name")
+    return f"{CATALOG_DIR}/model_catalog.{profile}.yaml"
 
 
 class BootstrapConfigError(ValueError):
@@ -76,5 +91,4 @@ class BootstrapConfig:
         creator = os.environ.get("AGENT_CREATOR_MODEL", "")
         if not creator:
             raise BootstrapConfigError("AGENT_CREATOR_MODEL is not set")
-        path = os.environ.get("AGENT_MODEL_CATALOG", DEFAULT_CATALOG_PATH)
-        return cls(creator, ModelCatalog.load(path))
+        return cls(creator, ModelCatalog.load(catalog_path_from_env()))

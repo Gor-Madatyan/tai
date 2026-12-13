@@ -6,8 +6,10 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from tai.orchestrator.phases import BUILTIN_IDS, CHAIR_ID, CRITIC_ID, MIN_TEAM_SIZE, PHASES, TAGGABLE_PHASES, PhaseId
+
 SLUG = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
-DEFAULT_MIN_AGENTS = 3
+DEFAULT_MIN_AGENTS = MIN_TEAM_SIZE  # chair + critic + enough experts for the debate
 DEFAULT_MAX_AGENTS = 7
 HARD_MAX_AGENTS = 12
 REASONING_EFFORTS = ("low", "medium", "high")
@@ -17,9 +19,14 @@ MAX_MAX_TOKENS = 32_000
 # spend it all thinking and return a cut-off answer. Code raises any lower value to this floor.
 MAX_TOKENS_FLOOR_BY_EFFORT = {"low": 1_000, "medium": 2_000, "high": 4_000}
 
-# Built into every team, whatever the pack says. A pack may list `critic` itself to reword the
-# description; it cannot remove it.
-CRITIC_ID = "critic"
+# Built into every team, whatever the pack says. A pack may list `chair` or `critic` itself to
+# reword the description; it cannot remove them. Their phases are fixed in code (orchestrator.phases).
+CHAIR_DESCRIPTION = (
+    "Chair. Neutral; does not vote and adds no facts of its own. Turns the raw idea (a full "
+    "profile or a short note, any language) into a structured English brief, writes the reasons "
+    "for the verdict that code computed from the expert votes, and assembles the plan from the "
+    "experts' sections, keeping every number's value, unit, kind and source."
+)
 CRITIC_DESCRIPTION = (
     "Critical reviewer. Does not judge the idea directly; reviews the other agents' outputs. "
     "Finds weak or unstated assumptions, missing data, unsourced or mislabelled numbers "
@@ -33,18 +40,43 @@ class RequiredRole(BaseModel):
 
     id: str = Field(pattern=SLUG.pattern, description="Agent id the roster must contain.")
     description: str = Field(min_length=1, description="What this agent must cover.")
+    phases: list[PhaseId] | None = Field(
+        None,
+        description=(
+            "Pin the phases this expert takes part in (screen, debate, plan). Code applies them "
+            "over whatever the creator returns. Omit to let the creator tag it. Not allowed for "
+            "chair and critic, whose phases are fixed in code."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def check_phases(self) -> "RequiredRole":
+        if self.phases is None:
+            return self
+        if self.id in BUILTIN_IDS:
+            raise ValueError(f"`{self.id}` is built in; its phases are fixed in code and cannot be set")
+        if not self.phases:
+            raise ValueError(f"required role `{self.id}`: `phases` must not be empty (omit it instead)")
+        bad = [str(ph) for ph in self.phases if ph not in TAGGABLE_PHASES]
+        if bad:
+            raise ValueError(
+                f"required role `{self.id}`: phases {bad} cannot be assigned; "
+                f"experts can only join {[str(ph) for ph in TAGGABLE_PHASES]}"
+            )
+        self.phases = sorted(set(self.phases), key=[ph.id for ph in PHASES].index)
+        return self
 
 
 class TeamHints(BaseModel):
     """Optional `team:` section of pack.yaml. Everything has a default.
 
-    The `critic` role is always added to `required_roles` if the pack does not list it.
+    The `chair` and `critic` roles are always added to `required_roles` if the pack does not list them.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    min_agents: int = Field(DEFAULT_MIN_AGENTS, ge=1, le=HARD_MAX_AGENTS)
-    max_agents: int = Field(DEFAULT_MAX_AGENTS, ge=1, le=HARD_MAX_AGENTS)
+    min_agents: int = Field(DEFAULT_MIN_AGENTS, ge=MIN_TEAM_SIZE, le=HARD_MAX_AGENTS)
+    max_agents: int = Field(DEFAULT_MAX_AGENTS, ge=MIN_TEAM_SIZE, le=HARD_MAX_AGENTS)
     required_roles: list[RequiredRole] = Field(default_factory=list)
     instructions: str = Field("", description="Free-text guidance passed to the agent creator.")
 
@@ -53,14 +85,28 @@ class TeamHints(BaseModel):
         if self.min_agents > self.max_agents:
             raise ValueError("team.min_agents is greater than team.max_agents")
         ids = [r.id for r in self.required_roles]
-        if CRITIC_ID not in ids:
-            self.required_roles.append(RequiredRole(id=CRITIC_ID, description=CRITIC_DESCRIPTION))
-            ids.append(CRITIC_ID)
+        for builtin_id, description in ((CHAIR_ID, CHAIR_DESCRIPTION), (CRITIC_ID, CRITIC_DESCRIPTION)):
+            if builtin_id not in ids:
+                self.required_roles.append(RequiredRole(id=builtin_id, description=description))
+                ids.append(builtin_id)
         if len(ids) != len(set(ids)):
             raise ValueError("team.required_roles has duplicate ids")
         if len(ids) > self.max_agents:
             raise ValueError("team.required_roles has more entries than team.max_agents")
+        for spec in PHASES:  # pinned roles alone must not already break a phase's upper limit
+            if spec.tagging is None or spec.tagging.max is None:
+                continue
+            pinned = [r.id for r in self.required_roles if r.phases and spec.id in r.phases]
+            if len(pinned) > spec.tagging.max:
+                raise ValueError(
+                    f"team.required_roles pins {len(pinned)} roles into `{spec.id}` ({pinned}); "
+                    f"it allows at most {spec.tagging.max}"
+                )
         return self
+
+    def pinned_phases(self) -> dict[str, list[PhaseId]]:
+        """Required role id -> phases the pack pinned for it."""
+        return {r.id: list(r.phases) for r in self.required_roles if r.phases}
 
 
 def parse_team_hints(pack_yaml: str) -> TeamHints:
@@ -89,6 +135,8 @@ class AgentSpec(BaseModel):
     max_tokens: int
     reasoning_effort: Literal["low", "medium", "high"]
     system_prompt: str
+    # Phases this agent takes part in. The creator tags experts; code sets chair and critic.
+    phases: list[PhaseId] = Field(default_factory=list)
 
 
 class Roster(BaseModel):
@@ -97,3 +145,13 @@ class Roster(BaseModel):
     creator_model: str
     team_rationale: str
     agents: list[AgentSpec]
+
+    def members(self, phase: PhaseId) -> list[AgentSpec]:
+        """Agents taking part in `phase`, in roster order."""
+        return [a for a in self.agents if phase in a.phases]
+
+    def get(self, agent_id: str) -> AgentSpec:
+        for a in self.agents:
+            if a.id == agent_id:
+                return a
+        raise KeyError(agent_id)

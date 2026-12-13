@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from tai.api.deps import Bootstrap, Provider
 from tai.bootstrap import Roster, RosterCreationError, TeamHints, create_roster, parse_team_hints
 from tai.inference import InferenceError
+from tai.orchestrator import PhaseSettings, parse_phase_settings
 
 PACK_ENTRY = "pack.yaml"
 
@@ -59,6 +60,7 @@ class Pack(BaseModel):
     name: str
     files: dict[str, str]
     team: TeamHints
+    phases: PhaseSettings
     roster: Roster  # generated at bootstrap; not part of pack_id
 
 
@@ -78,16 +80,23 @@ async def load_pack(body: PackIn, request: Request, provider: Provider, config: 
 
     `pack_id` is a SHA-256 of the canonical JSON of `files` (keys sorted), so the same files always
     give the same id regardless of `name`. The roster is not part of `pack_id`.
-    Invalid bodies or an invalid `team:` section in pack.yaml get 422; a failed bootstrap gets 502."""
+    Every push runs the creator; the roster is kept in memory only. The pack's `team:` section
+    (agent count, required roles, pinned phases) constrains what the creator may return.
+
+    Invalid bodies or an invalid `team:` or `phases:` section in pack.yaml get 422; a failed
+    bootstrap gets 502."""
     try:
         team = parse_team_hints(body.files[PACK_ENTRY])
+        phases = parse_phase_settings(body.files[PACK_ENTRY])
     except ValueError as e:
         raise HTTPException(422, str(e)) from None
     try:
         roster = await create_roster(provider, config, body.files, team)
     except (InferenceError, RosterCreationError) as e:
         raise HTTPException(502, f"bootstrap failed: {e}") from None
-    pack = Pack(pack_id=pack_hash(body.files), name=body.name, files=body.files, team=team, roster=roster)
+    pack = Pack(
+        pack_id=pack_hash(body.files), name=body.name, files=body.files, team=team, phases=phases, roster=roster
+    )
     request.app.state.pack = pack
     return {"pack_id": pack.pack_id, "name": pack.name, "files": len(pack.files), "roster": roster}
 
@@ -106,7 +115,8 @@ def get_pack(request: Request) -> dict:
         "pack_id": pack.pack_id,
         "name": pack.name,
         "paths": sorted(pack.files),
-        "agents": [{"id": a.id, "name": a.name, "model": a.model} for a in pack.roster.agents],
+        "agents": [{"id": a.id, "name": a.name, "model": a.model, "phases": a.phases} for a in pack.roster.agents],
+        "phases": pack.phases,
     }
 
 

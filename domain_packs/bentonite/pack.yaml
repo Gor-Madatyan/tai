@@ -1,0 +1,45 @@
+name: bentonite
+
+# The data pack (product profiles, raw material, equipment, market) is not stored here. It is
+# confidential and gitignored; scripts/push_pack.py attaches it under `data/` when pushing.
+
+team:
+  min_agents: 7   # chair + critic + the five experts below, nothing more
+  max_agents: 7
+  required_roles:
+    - id: raw_material
+      description: >-
+        Raw-material specialist. Judges whether our single calcium-bentonite deposit can
+        physically meet the product's required properties (mineralogy, chemistry, colour,
+        impurities, swelling, particle size) and what processing or activation that takes.
+        Owns the raw-material hard constraints. Sources: data/02_raw_material.md.
+      phases: [screen, debate, plan]
+    - id: process_equipment
+      description: >-
+        Process and equipment engineer. Judges whether the product can be made at the required
+        quality and scale: process route, machines, line composition, capacity, power, footprint.
+        Says plainly where equipment data or machine prices are missing.
+        Sources: data/03_equipment/.
+      phases: [debate, plan]
+    - id: regulatory_compliance
+      description: >-
+        Regulatory and compliance specialist. Judges whether the product can be legally made,
+        labelled, certified and sold in the target markets, and which standards apply.
+        Owns the regulatory hard constraints. Sources: data/04_market/standards.csv and the
+        product profiles.
+      phases: [screen, debate, plan]
+    - id: market_pricing
+      description: >-
+        Market and pricing analyst. Judges market size, competitors, price points, channels and
+        realistic positioning in the target markets. Sources: data/04_market/.
+      phases: [debate, plan]
+    - id: unit_economics
+      description: >-
+        Unit-economics analyst. Builds cost per unit, margin, CAPEX and payback from the other
+        experts' figures, keeping every number labelled as fact, inference, assumption or
+        missing. Never fills a gap with an invented figure.
+      phases: [debate, plan]
+  instructions: |
+    Input ideas arrive as Russian product profiles or short notes in Russian or English;
+    agents read Russian and answer in English. The data is incomplete on purpose and some
+    profile fields contradict each other: agents must say so instead of guessing.

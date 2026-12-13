@@ -5,6 +5,9 @@ the schema cannot express (agent count, unique ids, required roles) is checked i
 On a failed check the errors go back to the creator, up to MAX_ATTEMPTS calls in total.
 An empty or cut-off completion (e.g. a reasoning runaway) is retried fresh with a new seed.
 Agent max_tokens below the floor for their reasoning effort are raised in code, not rejected.
+
+The creator also tags every expert with the phases it takes part in (screen, debate, plan); code
+checks the per-phase counts and then sets the fixed phases of the built-in chair and critic.
 """
 
 import json
@@ -25,6 +28,14 @@ from tai.bootstrap.roster import (
     TeamHints,
 )
 from tai.inference import ChatRequest, InferenceProvider, InferenceResponseError, JsonSchema, Message
+from tai.orchestrator.phases import (
+    BUILTIN_IDS,
+    BUILTIN_PHASES,
+    PHASES,
+    TAGGABLE_PHASES,
+    PhaseId,
+    describe_phases_for_creator,
+)
 
 log = logging.getLogger(__name__)
 
@@ -37,9 +48,13 @@ CREATOR_MAX_TOKENS = 32_000
 
 CREATOR_SYSTEM = """\
 You design a team of AI expert agents. The team will judge product ideas for one domain and \
-produce a verdict and a plan. A deterministic orchestrator (code, not an LLM) will call each \
-agent with your system prompt as its system message, then give it the idea in a user message. \
-Agents do not get the whole pack; they pull the documents they need through tools.
+produce a verdict and a plan. A deterministic orchestrator (code, not an LLM) runs every idea \
+through fixed phases. In each phase it calls only the agents taking part in it, with your system \
+prompt as the system message and a user message that names the phase, the step and the answer \
+structure. Agents do not get the whole pack; they pull the documents they need through tools.
+
+The phases, in order:
+PHASES_TABLE
 
 You get the full domain pack (config, reference notes, prompts) and a model catalog.
 
@@ -47,12 +62,24 @@ Design the team:
 - Each agent has one clear area of expertise that matters for judging ideas in this domain \
 (for example technical feasibility, raw material, equipment and process, market and pricing, \
 regulation, unit economics). Avoid overlap. Leave no important area uncovered.
+- The team always includes the agent with id `chair` (listed under required agents). It runs \
+the process but does not vote and adds no facts of its own: it writes the structured brief at \
+intake, explains the verdict that code computed from the votes, and assembles the plan from the \
+experts' sections. Its system prompt must say all of this.
 - The team always includes the agent with id `critic` (it is listed under required agents). \
 It does not judge the idea itself; it reviews the other agents' outputs and finds weak \
 assumptions, missing data, unsourced or mislabelled numbers, contradictions between agents and \
 unsupported conclusions. Its system prompt must say that it receives the other agents' outputs \
 and must attribute each problem to the agent it comes from. Follow any catalog rules about the \
 critic's model.
+- `phases`: tag every agent other than `chair` and `critic` (the experts) with the phases it \
+takes part in, from: TAGGABLE. Code sets the phases of `chair` and `critic`; give them an \
+empty list. Every expert needs at least one phase and must meet each phase's limits above. \
+Screeners are the experts whose area holds the hard constraints that can sink an idea outright \
+(for example raw-material properties or mandatory regulation). Debaters are the experts whose \
+judgement the verdict depends on; they vote. Planners are the experts who own a section of a \
+build plan. One expert can be in several phases. Each expert's system prompt should mention \
+the phases it takes part in.
 - `id` is a short snake_case slug, unique in the team.
 - `model` must be an id from the catalog's `models:` section, verbatim. Follow the catalog: \
 its per-model notes, prices and every rule in it. Decide the roles first, from what this \
@@ -85,6 +112,8 @@ for _k, _v in {
     "FLOOR_LOW": MAX_TOKENS_FLOOR_BY_EFFORT["low"],
     "FLOOR_MEDIUM": MAX_TOKENS_FLOOR_BY_EFFORT["medium"],
     "FLOOR_HIGH": MAX_TOKENS_FLOOR_BY_EFFORT["high"],
+    "PHASES_TABLE": describe_phases_for_creator(),
+    "TAGGABLE": ", ".join(f"`{p}`" for p in TAGGABLE_PHASES),
 }.items():
     CREATOR_SYSTEM = CREATOR_SYSTEM.replace(_k, str(_v))
 
@@ -101,9 +130,15 @@ def roster_schema(config: BootstrapConfig) -> dict[str, Any]:
             "max_tokens": {"type": "integer"},
             "reasoning_effort": {"type": "string", "enum": list(REASONING_EFFORTS)},
             "system_prompt": {"type": "string"},
+            "phases": {
+                "type": "array",
+                "items": {"type": "string", "enum": [str(p) for p in TAGGABLE_PHASES]},
+                "description": "phases this expert takes part in; empty for chair and critic",
+            },
         },
         "required": [
-            "id", "name", "role", "model", "model_rationale", "max_tokens", "reasoning_effort", "system_prompt"
+            "id", "name", "role", "model", "model_rationale", "max_tokens", "reasoning_effort", "system_prompt",
+            "phases",
         ],
         "additionalProperties": False,
     }
@@ -120,7 +155,11 @@ def roster_schema(config: BootstrapConfig) -> dict[str, Any]:
 
 def _user_message(config: BootstrapConfig, files: dict[str, str], hints: TeamHints) -> str:
     if hints.required_roles:
-        required = "\n".join(f"- id `{r.id}`: {r.description}" for r in hints.required_roles)
+        required = "\n".join(
+            f"- id `{r.id}`: {r.description}"
+            + (f" [phases fixed by the pack: {', '.join(r.phases)}; return exactly these]" if r.phases else "")
+            for r in hints.required_roles
+        )
     else:
         required = "(none)"
     pack = "\n\n".join(f'<file path="{p}">\n{files[p]}\n</file>' for p in sorted(files))
@@ -178,7 +217,54 @@ def validate_roster(data: Any, config: BootstrapConfig, hints: TeamHints) -> lis
     missing = [r.id for r in hints.required_roles if r.id not in ids]
     if missing:
         errors.append(f"required agent ids are missing: {missing}")
+    errors += _phase_errors(agents, hints.pinned_phases())
     return errors
+
+
+def _phase_errors(agents: list[Any], pinned: dict[str, list[PhaseId]]) -> list[str]:
+    """Check expert phase tags (pack-pinned tags win over the creator's) against each phase's limits."""
+    errors: list[str] = []
+    tagged: dict[str, list[str]] = {str(p): [] for p in TAGGABLE_PHASES}
+    for a in agents:
+        if not isinstance(a, dict) or a.get("id") in BUILTIN_IDS:
+            continue  # built-in phases are set by code; malformed agents are reported above
+        phases = [str(ph) for ph in pinned[a["id"]]] if a.get("id") in pinned else a.get("phases")
+        if not isinstance(phases, list) or not phases:
+            errors.append(f"expert {a.get('id')!r} has no phases; tag it with at least one of {list(tagged)}")
+            continue
+        for ph in set(phases):
+            if ph in tagged:
+                tagged[ph].append(a.get("id"))
+    for spec in PHASES:
+        if spec.tagging is None:
+            continue
+        n = len(tagged[spec.id])
+        if n < spec.tagging.min:
+            errors.append(f"phase `{spec.id}` has {n} expert(s) tagged; it needs at least {spec.tagging.min}")
+        if spec.tagging.max is not None and n > spec.tagging.max:
+            errors.append(
+                f"phase `{spec.id}` has {n} experts tagged ({tagged[spec.id]}); it allows at most {spec.tagging.max}"
+            )
+    return errors
+
+
+def assign_phases(agents: list[AgentSpec], pinned: dict[str, list[PhaseId]] | None = None) -> list[AgentSpec]:
+    """Set the fixed phases of chair and critic, apply pack-pinned phases, and dedupe and order
+    the remaining expert tags by phase order."""
+    order = [p.id for p in PHASES]
+    pinned = pinned or {}
+    out = []
+    for a in agents:
+        if a.id in BUILTIN_IDS:
+            phases = list(BUILTIN_PHASES[a.id])
+        elif a.id in pinned:
+            if sorted(a.phases) != sorted(pinned[a.id]):
+                log.info("agent %s: phases %s -> %s (pinned by pack)", a.id, a.phases, pinned[a.id])
+            phases = list(pinned[a.id])
+        else:
+            phases = sorted(set(a.phases), key=order.index)
+        out.append(a.model_copy(update={"phases": phases}))
+    return out
 
 
 class RosterCreationError(Exception):
@@ -236,7 +322,10 @@ async def create_roster(
                 return Roster(
                     creator_model=resp.model,
                     team_rationale=data["team_rationale"],
-                    agents=apply_token_floors([AgentSpec.model_validate(a) for a in data["agents"]]),
+                    agents=assign_phases(
+                        apply_token_floors([AgentSpec.model_validate(a) for a in data["agents"]]),
+                        hints.pinned_phases(),
+                    ),
                 )
         log.warning("roster attempt %d/%d rejected: %s", attempt, MAX_ATTEMPTS, errors)
         messages += [
