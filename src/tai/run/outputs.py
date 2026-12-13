@@ -428,7 +428,8 @@ def write_agent_log(state: RunState, run_dir: Path) -> Path:
 
 # --- brief.md --------------------------------------------------------------------------------
 
-MAX_REASONS, MAX_CHANGES, MAX_ISSUES, MAX_UNKNOWNS = 6, 8, 8, 6
+BRIEF_MAX_WORDS = 500  # about one printed page
+_BRIEF_SECTIONS = ("why", "changes", "blocking", "unknowns")  # whole entries are added round-robin in this order
 
 
 def _value(n: dict[str, Any] | None) -> str:
@@ -445,78 +446,103 @@ def _clean(text: str) -> str:
     return _INTERNAL_IDS.sub("", text or "").strip()
 
 
-def _more(shown: int, total: int, where: str) -> list[str]:
-    return [f"- …and {total - shown} more in {where}."] if total > shown else []
+def _words(lines: list[str]) -> int:
+    return len("\n".join(lines).split())
+
+
+def _brief_entries(verdict: dict[str, Any]) -> dict[str, list[str]]:
+    """Every candidate line of each optional section, in priority order. Missing numbers are left
+    out of the reasons' figures: they are what "What we don't know" lists."""
+    why = []
+    for r in verdict["reasons"]:
+        known = [n for n in r["numbers"] if n.get("value") is not None][:2]
+        nums = "; ".join(f"{n['label']}: {_value(n)} ({n['kind']})" for n in known)
+        why.append(f"- **{EFFECT_TEXT[r['effect']]}.** {r['finding']}" + (f" _({nums})_" if nums else ""))
+    changes = sorted(verdict["changes_needed"], key=lambda c: CHANGE_ORDER.index(c["type"]))
+    return {
+        "why": why,
+        "changes": [f"- **{CHANGE_TITLES[c['type']]}:** {c['action']}" for c in changes],
+        "blocking": [f"- {_clean(i['title'])} ({STATUS_TEXT.get(i['status'], i['status'])})" for i in verdict["blocking_issues"]],
+        "unknowns": [f"- {n['label']}" for n in verdict["missing_data"]],
+    }
 
 
 def render_brief(state: RunState, verdict: dict[str, Any], plan: dict[str, Any] | None) -> str:
-    """One page: verdict, why, changes, blocking issues, plan at a glance, unknowns, the team."""
+    """One page (at most BRIEF_MAX_WORDS words): the verdict, then whole entries of each section
+    in priority order while they fit, with a count of what is left out; the full records are in
+    verdict.json and plan.json. Code renders every line; no model text is shortened."""
     label = verdict["verdict"]
     product = (state.brief or {}).get("product", "").strip() or state.idea.strip().splitlines()[0][:80]
     n_block = len(verdict["blocking_issues"])
     rule = {
         "not_valid": "A blocking problem stands that no change can fix, so no plan was made."
         if verdict["method"] == "chair" else "A hard constraint rules the idea out at the screen, so there was no debate and no plan.",
-        "valid_with_changes": f"The idea can go ahead only after {_count(n_block, 'blocking issue')} below "
-        f"{'is' if n_block == 1 else 'are'} settled by the changes listed.",
+        "valid_with_changes": f"The idea can go ahead only after {_count(n_block, 'blocking issue')} "
+        f"{'is' if n_block == 1 else 'are'} settled by the changes below.",
         "valid": "No blocking issue stands.",
     }[label]
-    out = [f"# {verdict['input_id']}: {product}", "", f"**Verdict: {LABEL_TEXT[label]}.** {rule}", "", "## Why"]
-    for r in verdict["reasons"][:MAX_REASONS]:
-        nums = "; ".join(f"{n['label']}: {_value(n)} ({n['kind']})" for n in r["numbers"][:3])
-        out.append(f"- **{EFFECT_TEXT[r['effect']]}.** {r['finding']}" + (f" _({nums})_" if nums else ""))
-    out += _more(MAX_REASONS, len(verdict["reasons"]), "verdict.json")
-    if verdict["changes_needed"]:
-        out += ["", "## Changes needed"]
-        shown = verdict["changes_needed"][:MAX_CHANGES]
-        for kind in CHANGE_ORDER:
-            items = [c for c in shown if c["type"] == kind]
-            if items:
-                out.append(f"**{CHANGE_TITLES[kind]}**")
-                out += [f"- {c['action']}" for c in items]
-        out += _more(MAX_CHANGES, len(verdict["changes_needed"]), "verdict.json")
-    if verdict["blocking_issues"]:
-        out += ["", "## Blocking issues"]
-        out += [f"- {_clean(i['title'])} ({STATUS_TEXT.get(i['status'], i['status'])})" for i in verdict["blocking_issues"][:MAX_ISSUES]]
-        out += _more(MAX_ISSUES, n_block, "verdict.json")
+    head = [f"# {verdict['input_id']}: {product}", "", f"**Verdict: {LABEL_TEXT[label]}.** {rule}"]
+
+    plan_block: list[str] = []
     if plan:
-        out += ["", "## Plan at a glance", "", "| Item | Value | Kind |", "|---|---|---|"]
         target, pack, fin = plan["capacity_target"], plan["packaging"], plan["finance"]
         rows = [("Capacity target", target), ("Pack size", pack["pack_size"]), ("Price per unit", fin["price_per_unit"]),
                 ("Cost per unit", fin["cost_per_unit"]), ("CAPEX", fin["capex"]), ("Payback", fin["payback_months"])]
-        out += [f"| {name} | {_value(n)} | {n.get('kind', 'missing')} |" for name, n in rows]
-        steps = " → ".join(s["step"] for s in plan["process_steps"]) or "not delivered"
-        machines = ", ".join(e["name"] for e in plan["equipment"]) or "not delivered"
         prices = f"{len(fin['competitor_prices'])} from the data" if fin["competitor_prices"] else "none in the data"
         if fin.get("competitor_prices_gap"):
             prices += f" ({fin['competitor_prices_gap']})"
-        out += ["", f"- **Process:** {steps}", f"- **Equipment:** {machines}", f"- **Pack:** {pack['form'] or 'not delivered'}",
-                f"- **Competitor prices:** {prices}"]
-        if plan["summary"]:
-            out.append(f"- **Summary:** {plan['summary']['text']}")
-    unknowns = verdict["missing_data"]
-    if unknowns:
-        out += ["", "## What we don't know"]
-        out += [f"- {n['label']}: {n.get('what_would_resolve_it') or 'no resolution given'}" for n in unknowns[:MAX_UNKNOWNS]]
-        out += _more(MAX_UNKNOWNS, len(unknowns), "verdict.json")
-    out += ["", "## The team"]
-    names = {a["id"]: a["name"] for a in verdict["agents"]}
-    out += [f"- **{names.get(p['agent'], p['agent'])}** leans {LABEL_TEXT[p['stance']].lower()}: {p['statement']}" for p in verdict["positions"]]
+        plan_block = ["", "## Plan at a glance", "", "| Item | Value | Kind |", "|---|---|---|"]
+        plan_block += [f"| {name} | {_value(n)} | {n.get('kind', 'missing')} |" for name, n in rows]
+        plan_block += ["", f"- **Process:** {' → '.join(s['step'] for s in plan['process_steps']) or 'not delivered'}",
+                       f"- **Pack:** {pack['form'] or 'not delivered'}", f"- **Competitor prices:** {prices}"]
+
+    stances: dict[str, int] = {}
+    for p in verdict["positions"]:
+        stances[p["stance"]] = stances.get(p["stance"], 0) + 1
+    team = ", ".join(f"{_count(k, 'expert')} lean{'s' if k == 1 else ''} {LABEL_TEXT[s].lower()}" for s, k in sorted(stances.items(), key=lambda x: -x[1]))
     if (op := verdict["critic_final_opinion"]) is not None:
-        out.append(f"- **{names.get('critic', 'Critic')}** recommended {LABEL_TEXT[op['label']].lower()}.")
+        team += ("; " if team else "") + f"the critic recommended {LABEL_TEXT[op['label']].lower()}"
     ok = [t for t in state.turns if t.status == "ok"]
     cost = sum(t.usage.cost_usd or 0.0 for t in state.turns)
-    prompt = sum(t.usage.prompt_tokens for t in state.turns)
-    completion = sum(t.usage.completion_tokens for t in state.turns)
     ideas = [i for i in state.issues if i.about == "idea"]
     resolved = sum(i.status == "resolved" for i in ideas)
-    out += ["", (
+    tail = (["", f"**Team leanings:** {team}."] if team else []) + ["", (
         f"_Run {state.run_id}: {_count(state.debate_passes, 'debate round')}, {_count(len(ok), 'turn')}, "
-        f"{_count(len(ideas), 'issue')} raised ({resolved} settled). Cost ${cost:.4f} ({prompt} prompt and "
-        f"{completion} completion tokens). Every number, its kind and its source are in verdict.json, "
-        "plan.json and agent_log.jsonl._"
+        f"{_count(len(ideas), 'issue')} raised ({resolved} settled), cost ${cost:.4f}. Full records, with every "
+        "number's kind and source: verdict.json, plan.json, agent_log.jsonl._"
     )]
-    return "\n".join(out) + "\n"
+
+    entries = _brief_entries(verdict)
+    titles = {"why": "Why", "changes": "Changes needed", "blocking": "Blocking issues", "unknowns": "What we don't know"}
+    shown: dict[str, int] = {k: 0 for k in _BRIEF_SECTIONS}
+    shown["why"] = min(1, len(entries["why"]))  # the verdict always comes with at least one reason
+
+    def render() -> list[str]:
+        body: list[str] = []
+        for key in _BRIEF_SECTIONS:
+            if not entries[key]:
+                continue
+            body += ["", f"## {titles[key]}"] + entries[key][: shown[key]]
+            if (left := len(entries[key]) - shown[key]) > 0:
+                body.append(f"- …and {left} more in verdict.json.")
+            if key == "blocking":
+                body += plan_block  # the plan sits after the issues it must settle
+        if not entries["blocking"]:
+            body += plan_block
+        return head + body + tail
+
+    while True:  # round-robin: one more entry per section per pass, while the page has room
+        added = False
+        for key in _BRIEF_SECTIONS:
+            if shown[key] < len(entries[key]):
+                shown[key] += 1
+                if _words(render()) <= BRIEF_MAX_WORDS:
+                    added = True
+                else:
+                    shown[key] -= 1
+        if not added:
+            break
+    return "\n".join(render()) + "\n"
 
 
 def write_brief(state: RunState, run_dir: Path) -> Path:

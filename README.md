@@ -169,7 +169,7 @@ A run writes the brief's four files, all built by code from the run state:
 - **`verdict.json`**: `input_id`, `verdict`, `reasons` (each `{effect, finding, numbers}`), `blocking_issues`, `changes_needed` (each `{type, action, issue_ids, numbers}`), `agents`, `rounds`. It also has `method` (`chair` or `screen_fail`), `positions`, `minor_issues`, `missing_data`, `screen_fails`, `critic_final_opinion` and `final_question`.
 - **`plan.json`** (none for `not_valid`): `process_steps`, `equipment` (with capacity), `capacity_target` (with why), `packaging` (form, pack size, allowed claims with their conditions, claims to avoid with why), `finance` (cost and price per unit, competitor prices or the gap when the data has none, CAPEX, payback months; a figure the data lacks may be a labelled assumption with its basis), `quality_checks`, and `fields_not_delivered`.
 - **`agent_log.jsonl`**: one line per message: time, agent, to, message, cites.
-- **`brief.md`**: one page for a manager.
+- **`brief.md`**: one page for a manager (at most 500 words; the full lists stay in the JSON files).
 
 Every number is an object `{id, label, value, unit, kind, source}`, plus `how` (inference), `why` (assumption) or `what_would_resolve_it` (missing). Before a file is written, code refuses any JSON number outside such an object. A `fact` must name the pack file it is read from. See [docs/run-lifecycle.md](docs/run-lifecycle.md#outputs).
 

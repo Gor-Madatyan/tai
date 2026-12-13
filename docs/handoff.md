@@ -7,7 +7,7 @@ This handoff replaces the previous one (in git history: `0ff5c39:docs/handoff.md
 **Latest review, 13.12.2026.** [Making the harness deterministic and removing retries](harness-determinism.md) reviews A–G and the older optimization list. It verifies the 20 extra attempts and reproduces timing, status and output failures offline. The new target is zero automatic retries. **Its P0 fixes are done** (see [P0 fixes from the determinism review](#p0-fixes-from-the-determinism-review-1312)); its build steps are not. The user also approved labelled financial assumptions (proposal E). They are built together with typed plan fields (proposals A, C, D; see [Typed plan fields and labelled assumptions](#typed-plan-fields-and-labelled-assumptions-1312)), but take full effect only with a new roster (to-do 2).
 
 **Start here (next session).**
-- 13.12's output-format work and the P0 fixes are committed on `speaking-model` as `9637a2f`; the typed plan fields and labelled assumptions follow; `uv run pytest` gives 40 passing tests. Ask the user before each commit.
+- 13.12's output-format work and the P0 fixes are committed on `speaking-model` as `9637a2f`; the typed plan fields and labelled assumptions follow; `uv run pytest` gives 41 passing tests. Ask the user before each commit.
 - The latest runs are in `outputs/dev/newfmt-1312/<input_id>/` (gitignored; `trace/state.json` has every turn, rejected replies in `TurnRecord.rejected`, and per-run logs `log-<id>.txt` sit one level up).
 - The roster in `outputs/dev/20261213-151802-p01-face-clay-mask-md/roster.json` is **stale**: its chair prompt still says "decide valid, conditional or not_valid". Do not reuse it for deliverable runs (see the proposal, change B).
 - Do not run the harness without the user's approval: every run makes API calls.
@@ -20,7 +20,7 @@ Read [CLAUDE.md](../CLAUDE.md) for the hard rules, then [speaking-model.md](spea
 |---|---|---|
 | Phases, bootstrap, turn layer, orchestrator, output writers, API, CLI | **rebuilt for the new model** (sequential, chair-led) | [orchestrator/](../src/tai/orchestrator/), [bootstrap/](../src/tai/bootstrap/), [run/](../src/tai/run/), [api/](../src/tai/api/) |
 | Routing model | built: Perplexity Decider through OpenRouter's Decisions API; the chair routes below 0.6 or on failure | [run/router.py](../src/tai/run/router.py), [inference/openrouter.py](../src/tai/inference/openrouter.py) |
-| Offline tests | 40 tests, new model, all pass | [tests/test_orchestrator.py](../tests/test_orchestrator.py) |
+| Offline tests | 41 tests, new model, all pass | [tests/test_orchestrator.py](../tests/test_orchestrator.py) |
 | Docs | updated to the new model; [current-state.md](current-state.md) is kept as the **old-model baseline** | [docs/](.) |
 | Runs with real models (new model) | smoke profile: sample C, P02, P01 (first runs), then P01, A, B after the fixes, then P01, P02, A, B, C in the new format; dev profile not yet run | `outputs/dev/20261213-14*`, `-15*`, `outputs/dev/newfmt-1312/` (gitignored) |
 | Smoke acceptance of the old model (12 runs) | passed; measured in [current-state.md](current-state.md) | `outputs/dev/` (gitignored; old state format, `GET /runs/{id}` answers 409) |
@@ -142,7 +142,7 @@ The handoff's build steps 1–11 are done:
    - `GET /runs/{id}` reads running runs from `app.state.live_runs`, and answers 409 for state files in the old format;
    - `scripts/run_idea.py` reports cached tokens, issues by status and routing.
 9. **Outputs (replaced on 13.12, see [below](#output-format-and-the-verdict-rule-1312)):** `verdict.json` had `method` (`chair` or `screen_fail`), `positions`, `critic_final_opinion`, `final_question` and `issues`. Uncited open issues are added to the conditions and uncited `data_gap` issues to the open questions.
-10. **Tests:** 15 offline tests (27 after the output-format work, 37 after the P0 fixes, 40 after the typed plan fields):
+10. **Tests:** 15 offline tests (27 after the output-format work, 37 after the P0 fixes, 40 after the typed plan fields, 41 with the one-page brief):
     - order and no overlapping turns;
     - moderation after every turn;
     - decision-model routing, chair routing, the router down or off;
@@ -271,7 +271,7 @@ What it showed:
 - **The reasons passed the wording checks.** A later audit found record issue references in the critic’s opinion in P01 and P02, and ledger IDs in issue details in A, B and P01. No reply needed the last-attempt acceptance: `TurnRecord.warnings` is empty in all five runs.
 - **The cost is more retries.** 4–6 per debated run (0 in the rerun before), almost all in plan sections: `claims` items over 20 words or naming ledger ids (the `regulatory_compliance` planner in every run), the word "conditional" in a process step or capacity reason, and competitor prices cited from numbers that are not facts. Wall time rose 10–17% (P01 644 → 733 s, A 565 → 634 s, B 528 → 620 s); part of it is the three runs sharing the free endpoint.
 - **A bug in the screen-fail reasons.** After a screen fail every reason is shown as "Rules it out", including sample C's reasons that only say lab data and the EU route are missing (`_effect` in [outputs.py](../src/tai/run/outputs.py) returns `rules_out` for every reason when the method is `screen_fail`). **Fixed the same day:** after a screen fail a reason is `rules_out` only if it cites a `fact` or `inference` number, otherwise `also_unknown` ("Also unknown" in the brief); replayed on sample C, its two missing-data reasons become `also_unknown`.
-- **`brief.md` is not one page.** The debated runs give 1078–1328 words; the reasons list, the blocking issues, the unknowns and the plan summary are each long.
+- **`brief.md` is not one page.** The debated runs give 1078–1328 words; the reasons list, the blocking issues, the unknowns and the plan summary are each long. (Fixed later on 13.12: at most 500 words.)
 - **The plans still lack money figures.** In all four plans `price_per_unit`, `cost_per_unit`, `capex` and `payback_months` are `missing`; each run has exactly one `assumption` (the capacity target in P01, P02 and B). Competitor prices: 3 facts in P01, 2 in A, none in P02 and B. In P02 the critic challenged the comparability of seven draft references and accepted their removal. The brief expects labelled assumptions here; item 4 of the proposal (code computes numbers) and the task text decide this.
 - **The free model reports no cost** ($0.0000), so the brief's cost per run still needs a paid profile.
 
@@ -370,7 +370,7 @@ Proposals A, C, D and E, built after the P0 fixes. The 20 retries of the new-for
 1. **Implement the [retry-free harness plan](harness-determinism.md#implementation-order).** The P0 fixes are done. Next, in this order (agreed with the user, deadline-sized):
    - ~~Typed plan fields with one place for each cap (A, C, D).~~ Done: see [above](#typed-plan-fields-and-labelled-assumptions-1312).
    - **Public-field validation:** no record ids in the critic's opinion or issue details.
-   - **`brief.md` on one page,** in code that renders files (not model text): the debated runs give 1078–1328 words; target about 500. Fewer reasons, blocking issues and unknowns, a shorter plan summary, and no "missing (missing)".
+   - ~~`brief.md` on one page.~~ Done: at most 500 words, whole entries added round-robin, no "missing (missing)"; the five 13.12 runs re-render at 266–497 words (see [run-lifecycle.md](run-lifecycle.md#outputs)). A print-layout check is not done.
    - Drop the turn-level retry only once a smoke run shows about 0–1 retries per run. Keep a bounded HTTP retry for 429/503/timeouts on the free endpoint. Agree on the rest of the stricter delivery failure policy first.
    - Bootstrap and smoke runs still need approval. Update [turn-layer.md](turn-layer.md) (checks, retries), [bootstrap.md](bootstrap.md) (role prompts, roster version), [run-lifecycle.md](run-lifecycle.md) (plan fields) and the README in the same change.
 2. **A new roster (proposal B; needs approval: one bootstrap call).** Labelled assumptions (E) are built, but the 13.12 roster's role prompts still forbid them and still name the old labels. Before bootstrapping: role prompts hold the role only (process rules come from code), and each roster records the contract version it was made for, so an older one is refused.

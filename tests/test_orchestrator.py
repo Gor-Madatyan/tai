@@ -442,7 +442,7 @@ def test_full_run(tmp_path):
     assert any(x["to"] == "unit_economics" and x["agent"] == "chair" and "price question" in x["message"] for x in log)
     # brief.md: one page from the two files.
     brief = (tmp_path / "brief.md").read_text()
-    assert "**Verdict: Valid with changes.**" in brief and "## Changes needed" in brief and "**Lab tests**" in brief
+    assert "**Verdict: Valid with changes.**" in brief and "## Changes needed" in brief and "- **Lab tests:** " in brief
     assert "## Plan at a glance" in brief and "I1" not in brief
     assert "**Competitor prices:** none in the data (No comparable retail price in the data.)" in brief
 
@@ -1113,3 +1113,27 @@ def test_an_assumed_money_figure_needs_its_basis():
 
     assert any("must say in its `source`" in e for e in check("none"))
     assert check("competitor prices t001.n1, t001.n3") == []
+
+
+def test_brief_fits_one_page_with_whole_entries():
+    from tai.run.outputs import BRIEF_MAX_WORDS, render_brief
+
+    long = " ".join(["word"] * 38)
+    num = {"id": "t001.n1", "label": "Whiteness", "value": None, "unit": "%", "kind": "missing", "source": "none", "what_would_resolve_it": "a test"}
+    verdict = {
+        "input_id": "P01", "verdict": "valid_with_changes", "method": "chair",
+        "reasons": [{"effect": "must_be_settled", "finding": f"Reason {k} {long}", "numbers": [num]} for k in range(12)],
+        "changes_needed": [{"type": "lab_test", "action": f"Change {k} {long}"} for k in range(12)],
+        "blocking_issues": [{"title": f"Issue {k} title", "status": "data_gap"} for k in range(12)],
+        "missing_data": [{**num, "label": f"Unknown {k}"} for k in range(30)],
+        "positions": [{"agent": "raw_material", "stance": "valid_with_changes", "statement": "x"}],
+        "critic_final_opinion": {"label": "valid_with_changes"}, "agents": [],
+    }
+    state = RunState(run_id="t", pack_id="p", idea="a white clay mask", idea_source="text")
+    brief = render_brief(state, verdict, None)
+    assert len(brief.split()) <= BRIEF_MAX_WORDS
+    for section in ("## Why", "## Changes needed", "## Blocking issues", "## What we don't know", "**Team leanings:** 1 expert leans"):
+        assert section in brief
+    shown = [line for line in brief.splitlines() if line.startswith("- **Must be settled first.** ")]
+    assert shown and all(line.endswith(long) for line in shown)  # whole findings, no figures for missing numbers
+    assert f"- …and {12 - len(shown)} more in verdict.json." in brief and "missing (missing)" not in brief

@@ -165,17 +165,7 @@ Phase caps count every turn, the chair's included. The chair moderates after eve
   - a failed turn is one line saying so.
 
   `cites` lists every number the message cites, as `id label = value (kind; source)`, and every issue id.
-- **`brief.md`**: one page, rendered by code from the two JSON files. It has:
-  - the verdict and its rule;
-  - why (at most 6 reasons, with their numbers);
-  - changes needed, grouped by type;
-  - blocking issues;
-  - the plan at a glance;
-  - what we don't know;
-  - the team's positions;
-  - the run's rounds, turns, issues and cost.
-
-  Longer lists end with "…and N more in verdict.json". Issue ids are stripped from titles.
+- **`brief.md`**: one page of at most 500 words (`BRIEF_MAX_WORDS`), rendered by code from the two JSON files (and plan.json only if this run wrote it). It always has the verdict and its rule, at least one reason, the plan at a glance (the six figures with their kinds, the process, the pack, competitor prices or their gap), the team's leanings as a tally and the run's rounds, turns, issues and cost. Then whole entries of four sections are added round-robin in priority order while the page stays within the limit: why (each reason with its known figures; missing ones are left to the last section), changes needed (typed), blocking issues and what we don't know (labels only). A section with entries left out ends with "…and N more in verdict.json". No text is shortened, issue ids are stripped from titles, and the full positions and records stay in verdict.json. The limit counts words; it does not check a print layout. On the five 13.12 runs the debated briefs go from 1078–1328 to 495–497 words.
 
 **Numbers.** Before a JSON file is written, `expand_numbers` replaces every `number_ids: [...]` with `numbers: [...]` and every `number_id` with `number`. The objects are `{id, label, value, unit, kind, source}` plus, by kind, `how` (inference), `why` (assumption) or `what_would_resolve_it` (missing). In plan.json, a reference `{number}` becomes the number object itself. An id that is not in the ledger raises `BareNumberError`. `check_no_bare_numbers` then walks the document and refuses any int or float, except `value` inside a number object: an object with `value`, `unit`, `kind` and `source` and no keys beyond the ones above. Numbers about the run itself, such as `rounds`, are such objects too, with kind `fact`.
 
