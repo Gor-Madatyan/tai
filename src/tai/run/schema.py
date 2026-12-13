@@ -420,7 +420,7 @@ class CompetitorPrices(_Strict):
         description="Competitor prices read from rows of the data: `fact` numbers only, one per product. Empty if the data has none that compares."
     )
     gap: text(
-        "When `number_ids` is empty: which comparable price the data lacks and what would give it; else null.", GAP,
+        "When `number_ids` is empty: which comparable competitor price the data lacks and what would give it; null when prices are listed.", GAP,
         optional=True,
     )
 
@@ -475,6 +475,12 @@ Envelope = Literal["full", "no_issues", "chair", "chair_numbers"]
 _PLAN_SCOPE = (
     " Issues from before the plan are settled: cite them as evidence, but do not change their "
     "status; only issues opened in the plan can change."
+)
+# Said where a section is judged or revised. P01 (13.12): the critic read a null competitor-price
+# `gap` as "no gap" while the own price was missing, and the planner dropped four real prices.
+_PRICE_FIELDS = (
+    " `competitor_prices` lists other products' prices from the data; the firm's own price is "
+    "`price_per_unit`. Its `gap` is null whenever prices are listed, and says nothing about the own price."
 )
 
 
@@ -610,18 +616,18 @@ _STEPS: list[StepSpec] = [
     StepSpec(
         PhaseId.PLAN, "critic_review", "critic",
         "Review every plan section shown below. Open an issue for each gap, unsourced number or "
-        "contradiction between sections, naming the agent." + _PLAN_SCOPE,
+        "contradiction between sections, naming the agent." + _PLAN_SCOPE + _PRICE_FIELDS,
     ),
     StepSpec(
         PhaseId.PLAN, "revise", "expert",
         "Revise your plan fields to address the open issues about them; mark the ones you fixed `answered`."
-        + _PLAN_SCOPE,
+        + _PLAN_SCOPE + _PRICE_FIELDS,
         "section", None,
     ),
     StepSpec(
         PhaseId.PLAN, "critic_rereview", "critic",
         "Re-review the revised sections shown below. Resolve the issues they fixed; reopen the ones they did not."
-        + _PLAN_SCOPE,
+        + _PLAN_SCOPE + _PRICE_FIELDS,
     ),
     StepSpec(
         PhaseId.PLAN, "assemble", "chair",

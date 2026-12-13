@@ -261,7 +261,8 @@ def first_attempts(provider: FakeProvider, agent: str | None = None) -> list[Cal
 def screen_fail(phase, step, agent, user, r):
     if step == "checks" and agent == "raw_material":
         whiteness = {**number("n2", None, "Whiteness"), "kind": "missing", "explanation": "a whiteness test"}
-        r["numbers"] = [number("n1", 4.5), whiteness]
+        eu = {**number("n3", 0, "EU cosmetics standards listed"), "kind": "inference", "explanation": "counted the rows"}
+        r["numbers"] = [number("n1", 4.5), whiteness, eu]
         r["screen_check"] = {"checks": [
             {"constraint": "snow-white colour", "status": "fail", "evidence": "Fe2O3 too high", "number_ids": ["n1"]}]}
     if step == "critic_review" and phase == "screen":
@@ -269,9 +270,11 @@ def screen_fail(phase, step, agent, user, r):
     if step == "explain":
         ledger = re.search(r"- (t\d{3}\.n1): Fe2O3", user).group(1)
         missing = re.search(r"- (t\d{3}\.n2): Whiteness", user).group(1)
+        eu = re.search(r"- (t\d{3}\.n3): EU cosmetics", user).group(1)
         r["explanation"]["reasons"] = [
             {"finding": "Fe2O3 too high for a white product", "issue_ids": [], "number_ids": [ledger]},
             {"finding": "Whiteness of the deposit is not measured", "issue_ids": [], "number_ids": [missing]},
+            {"finding": "No EU cosmetics standard is listed in the data", "issue_ids": [], "number_ids": [eu]},
         ]
 
 
@@ -292,12 +295,14 @@ def test_screen_fail_forces_not_valid_and_skips_the_debate(tmp_path):
     assert verdict["method"] == "screen_fail" and verdict["positions"] == []
     assert verdict["reasons"][0]["numbers"][0]["value"] == 4.5
     assert verdict["screen_fails"][0]["checks"][0]["numbers"][0]["id"].endswith(".n1")
-    # A reason that rests only on missing data does not rule the idea out.
-    assert [r["effect"] for r in verdict["reasons"]] == ["rules_out", "also_unknown"]
+    # Only a reason citing the confirmed fail's evidence rules the idea out: not one resting on
+    # missing data, nor one citing an inference unrelated to the fail (sample C, 13.12).
+    assert [r["effect"] for r in verdict["reasons"]] == ["rules_out", "also_unknown", "also_unknown"]
     assert verdict["changes_needed"] == []
     assert [b["title"] for b in verdict["blocking_issues"]] == ["snow-white colour"]
     assert verdict["rounds"]["value"] == 0 and verdict["input_id"] == "IDEA"
     assert not (tmp_path / "plan.json").exists()
+    assert "plan.json" not in (tmp_path / "brief.md").read_text()
     brief = (tmp_path / "brief.md").read_text()
     assert "**Verdict: Not valid.** A hard constraint rules the idea out at the screen" in brief
     assert "- **Also unknown.** Whiteness of the deposit is not measured" in brief

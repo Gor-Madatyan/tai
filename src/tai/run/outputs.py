@@ -171,10 +171,15 @@ def _issue_out(i: Issue) -> dict[str, Any]:
 
 def _effect(state: RunState, issue_ids: list[str], number_ids: list[str]) -> str:
     if state.verdict_method == "screen_fail":
-        # The screen fail rests on facts. A reason that cites no fact or inference only adds what
-        # is not known; it does not rule the idea out.
-        kinds = {state.numbers[x].kind for x in number_ids if x in state.numbers}
-        return "rules_out" if kinds & {"fact", "inference"} else "also_unknown"
+        # The idea is ruled out by the failed checks the critic confirmed. A reason rules it out
+        # only if it cites a fact or inference that one of those checks rests on; anything else
+        # (missing data, or a fact unrelated to the fail, such as a count of absent standards)
+        # only adds what is not known.
+        evidence = {
+            x for f in state.screen_fails for c in f["checks"] for x in c["number_ids"]
+            if x in state.numbers and state.numbers[x].kind in ("fact", "inference")
+        }
+        return "rules_out" if evidence & set(number_ids) else "also_unknown"
     cited = [i for i in (state.issue(x) for x in issue_ids) if i is not None and i.about == "idea"]
     if any(i.severity == "blocking" and i.status == "infeasible" for i in cited):
         return "rules_out"
@@ -509,7 +514,7 @@ def render_brief(state: RunState, verdict: dict[str, Any], plan: dict[str, Any] 
     tail = (["", f"**Team leanings:** {team}."] if team else []) + ["", (
         f"_Run {state.run_id}: {_count(state.debate_passes, 'debate round')}, {_count(len(ok), 'turn')}, "
         f"{_count(len(ideas), 'issue')} raised ({resolved} settled), cost ${cost:.4f}. Full records, with every "
-        "number's kind and source: verdict.json, plan.json, agent_log.jsonl._"
+        f"number's kind and source: {'verdict.json, plan.json' if plan is not None else 'verdict.json'}, agent_log.jsonl._"
     )]
 
     entries = _brief_entries(verdict)

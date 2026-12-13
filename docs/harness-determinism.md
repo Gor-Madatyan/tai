@@ -57,7 +57,7 @@ Even a 99% success rate per required call gives only about a 55% chance of finis
 | Empty prices can be correct | P02 t045 delivered seven fact references. At t049 the critic challenged their comparability. The planner removed them at t053 and the critic accepted that at t055. Preserve the reason for exclusion. A quota for prices would reward a worse answer. |
 | Clean reasons hide other output problems | All five warning lists were empty. Yet P01's `critic_final_opinion` cites eight distinct record issues and P02's cites one. Ledger IDs occur in issue details in A, B and P01. The [decision checks](../src/tai/run/state.py) cover only some paths into [the writers](../src/tai/run/outputs.py). |
 | The verdict and the final state describe different moments | P02 I12 is open in the verdict and resolved in the final trace. P01 I24 goes from open to data gap. Both were minor. The labels stayed the same in these runs. The same mutation path can affect blockers. |
-| The first screen fix is useful but incomplete | Replaying C through the current `_effect` produces three `rules_out` and two `also_unknown`. The saved files predate the fix. Any cited fact or inference still suffices for `rules_out`, even if unrelated to the confirmed failure. |
+| The first screen fix is useful but incomplete | Replaying C through the current `_effect` produces three `rules_out` and two `also_unknown`. The saved files predate the fix. Any cited fact or inference still suffices for `rules_out`, even if unrelated to the confirmed failure. **Fixed 13.12** after the typed-plan smoke run showed it in C: only a fact or inference a confirmed failed check rests on rules the idea out. |
 
 ## Risks reproduced offline
 
