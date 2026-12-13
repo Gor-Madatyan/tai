@@ -168,7 +168,7 @@ class AgentSpec(BaseModel):
 # The process contract a roster's prompts were written for. Bump it whenever a change to the
 # process (labels, statuses, number kinds, plan fields, what may be assumed) makes the role prompts
 # of older rosters wrong: assemble_pack refuses a roster made for another contract.
-ROSTER_CONTRACT = "2026-12-13.typed-plan"
+ROSTER_CONTRACT = "2026-12-13.money-estimates"
 
 
 class Roster(BaseModel):

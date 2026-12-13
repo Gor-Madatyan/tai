@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, get_args
 
 from tai.bootstrap.roster import Roster
-from tai.orchestrator.phases import CHAIR_ID, PLAN_FIELDS, PhaseId
+from tai.orchestrator.phases import CHAIR_ID, GENERAL_KNOWLEDGE, PLAN_FIELDS, PhaseId
 from tai.run.schema import ChangeType
 from tai.run.state import (
     STANDING,
@@ -434,6 +434,7 @@ def write_agent_log(state: RunState, run_dir: Path) -> Path:
 # --- brief.md --------------------------------------------------------------------------------
 
 BRIEF_MAX_WORDS = 500  # about one printed page
+PLAN_BLOCKERS_SHOWN = 2  # blocking plan issues named in the brief's plan block
 _BRIEF_SECTIONS = ("why", "changes", "blocking", "unknowns")  # whole entries are added round-robin in this order
 
 
@@ -472,6 +473,14 @@ def _brief_entries(verdict: dict[str, Any]) -> dict[str, list[str]]:
     }
 
 
+def _kind_text(n: dict[str, Any]) -> str:
+    """A number's kind for the brief; an assumption with no basis in the data says so."""
+    kind = n.get("kind", "missing")
+    if kind == "assumption" and (n.get("source") or "").strip().lower().startswith(GENERAL_KNOWLEDGE):
+        return "assumption (general knowledge)"
+    return kind
+
+
 def render_brief(state: RunState, verdict: dict[str, Any], plan: dict[str, Any] | None) -> str:
     """One page (at most BRIEF_MAX_WORDS words): the verdict, then whole entries of each section
     in priority order while they fit, with a count of what is left out; the full records are in
@@ -497,9 +506,18 @@ def render_brief(state: RunState, verdict: dict[str, Any], plan: dict[str, Any] 
         if fin.get("competitor_prices_gap"):
             prices += f" ({fin['competitor_prices_gap']})"
         plan_block = ["", "## Plan at a glance", "", "| Item | Value | Kind |", "|---|---|---|"]
-        plan_block += [f"| {name} | {_value(n)} | {n.get('kind', 'missing')} |" for name, n in rows]
+        plan_block += [f"| {name} | {_value(n)} | {_kind_text(n)} |" for name, n in rows]
         plan_block += ["", f"- **Process:** {' → '.join(s['step'] for s in plan['process_steps']) or 'not delivered'}",
                        f"- **Pack:** {pack['form'] or 'not delivered'}", f"- **Competitor prices:** {prices}"]
+        # A blocking problem the plan itself raised (sample A, 13.12: the estimated CAPEX is five
+        # times the idea's limit) belongs on the page, not only in plan.json.
+        plan_blockers = [i["title"] for i in plan.get("open_issues", []) if i["severity"] == "blocking"]
+        if plan_blockers:
+            more = len(plan_blockers) - PLAN_BLOCKERS_SHOWN
+            plan_block.append(
+                "- **Open in the plan:** " + "; ".join(plan_blockers[:PLAN_BLOCKERS_SHOWN])
+                + (f"; …and {more} more in plan.json" if more > 0 else "")
+            )
 
     stances: dict[str, int] = {}
     for p in verdict["positions"]:

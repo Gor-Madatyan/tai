@@ -405,7 +405,10 @@ class RunState(BaseModel):
             errors.append(f"number ids {dupes} are used more than once in `numbers`")
         for n in msg.get("numbers", []):
             if n["value"] is None and n["kind"] != "missing":
-                errors.append(f"number {n['id']} has no value; only kind `missing` may have value null")
+                errors.append(
+                    f"number {n['id']} has no value; only kind `missing` may have value null. A quality that "
+                    "is not a quantity (a colour, a form) is not a number: state it in your text instead"
+                )
             if n["value"] is not None and n["kind"] == "missing":
                 errors.append(f"number {n['id']} is kind `missing` but has a value; use null or another kind")
             if not n["source"].strip():

@@ -1124,6 +1124,17 @@ def test_an_assumed_money_figure_needs_its_basis():
 
     assert any("must say in its `source`" in e for e in check("none"))
     assert check("competitor prices t001.n1, t001.n3") == []
+    # The data has no machine prices: an estimate from general knowledge is allowed, labelled (13.12).
+    from tai.orchestrator.phases import GENERAL_KNOWLEDGE, MONEY_ESTIMATES, PHASE_BY_ID
+    from tai.run.outputs import _kind_text
+
+    assert check(GENERAL_KNOWLEDGE) == []
+    assert _kind_text({"kind": "assumption", "source": GENERAL_KNOWLEDGE}) == "assumption (general knowledge)"
+    assert _kind_text({"kind": "assumption", "source": "competitor prices t001.n1"}) == "assumption"
+    # Planners, the critic and the chair (through the phase purpose) all get the same rule.
+    for step in ("drafts", "revise", "critic_review", "critic_rereview"):
+        assert MONEY_ESTIMATES in step_spec(PhaseId.PLAN, step, "critic" if "critic" in step else "market_pricing").task
+    assert MONEY_ESTIMATES in PHASE_BY_ID[PhaseId.PLAN].purpose
 
 
 def test_brief_fits_one_page_with_whole_entries():
@@ -1148,6 +1159,21 @@ def test_brief_fits_one_page_with_whole_entries():
     shown = [line for line in brief.splitlines() if line.startswith("- **Must be settled first.** ")]
     assert shown and all(line.endswith(long) for line in shown)  # whole findings, no figures for missing numbers
     assert f"- …and {12 - len(shown)} more in verdict.json." in brief and "missing (missing)" not in brief
+
+    # A blocking issue the plan raised is on the page (sample A, 13.12: CAPEX over the idea's limit).
+    money = {"value": 650000, "unit": "USD", "kind": "assumption", "source": "general industry knowledge, not in the data"}
+    plan = {
+        "capacity_target": money, "process_steps": [],
+        "packaging": {"pack_size": money, "form": "bag"},
+        "finance": {"price_per_unit": money, "cost_per_unit": money, "capex": money, "payback_months": money,
+                    "competitor_prices": [], "competitor_prices_gap": None},
+        "open_issues": [{"title": f"Plan blocker {k}", "severity": "blocking"} for k in range(3)]
+        + [{"title": "A minor one", "severity": "minor"}],
+    }
+    brief = render_brief(state, verdict, plan)
+    assert "- **Open in the plan:** Plan blocker 0; Plan blocker 1; …and 1 more in plan.json" in brief
+    assert "A minor one" not in brief and "| CAPEX | 650000 USD | assumption (general knowledge) |" in brief
+    assert len(brief.split()) <= BRIEF_MAX_WORDS
 
 
 def test_a_roster_made_for_another_contract_is_refused():

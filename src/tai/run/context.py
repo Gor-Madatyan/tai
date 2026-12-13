@@ -33,10 +33,11 @@ RULES = """\
 invent a fact or a supplier: a `fact` comes only from a document or the idea text. Where a figure \
 is needed and the data lacks it, you may estimate it as an `assumption`: say in `explanation` why \
 this value, and in `source` the numbers or files it rests on (e.g. a price set against cited \
-competitor prices). An assumption is never presented as a fact, never stands in for a test \
-result, and never settles an issue: a gap only data can close stays a data gap. Where there is \
-no defensible basis, add the number with kind `missing` and say in `explanation` which test, \
-quote or data would give it.
+competitor prices), or, when the data has nothing to build on, "general industry knowledge, not \
+in the data" (and in `explanation` the reference used). An assumption is never presented as a \
+fact, never stands in for a test result, and never settles an issue: a gap only data can close \
+stays a data gap. Where there is no defensible basis, add the number with kind `missing` and say \
+in `explanation` which test, quote or data would give it.
 - Every number you state goes into `numbers` with a short local id (n1, n2, ...; code turns it \
 into a ledger id), value, unit, kind, source and explanation. A `fact` names the pack file and \
 the row, id or section it is read from; code checks that the file exists. A figure no file \

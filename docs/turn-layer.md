@@ -123,7 +123,7 @@ A reply that is not valid JSON is a **broken completion**, not a misunderstandin
 
 `check_message` rejects:
 
-- **numbers:** duplicate local number ids; a local id that is already a ledger id; local ids that collide once renamed (`n1` and `t001.n1` in turn 1); `value: null` without kind `missing`, or a value with kind `missing`; an empty `source`; any `number_ids` or `number_id` entry that is neither a local id nor a ledger id;
+- **numbers:** duplicate local number ids; a local id that is already a ledger id; local ids that collide once renamed (`n1` and `t001.n1` in turn 1); `value: null` without kind `missing` (the message says that a quality such as a colour or a form is not a number and belongs in the text; in the 13.12 runs this caused a retry in C and in P02), or a value with kind `missing`; an empty `source`; any `number_ids` or `number_id` entry that is neither a local id nor a ledger id;
 - **fact sources:** a `fact` whose source names a file that is not in the pack, or names no pack file at all (and is not `idea text`). A figure no file states is an inference, an assumption or missing;
 - **explanations:** an `inference`, `assumption` or `missing` number with an empty `explanation`;
 - **issue references:** any `issue_ids` entry that is not an issue id;
@@ -157,7 +157,7 @@ A reply that is not valid JSON is a **broken completion**, not a misunderstandin
   - changes for `not_valid` or `valid`;
   - a reason or change citing a record issue;
 - **`explanation`:** no reason, or a reason that cites no number;
-- **`section`:** a `missing` capacity target (choose a labelled assumption instead); a competitor price that is not a `fact`; no competitor price and no `gap` saying which comparable price the data lacks; an `assumption` for price, cost, CAPEX or payback whose `source` is empty or `none` (it must name the numbers or files it rests on); an equipment `data_id` that appears in no data file;
+- **`section`:** a `missing` capacity target (choose a labelled assumption instead); a competitor price that is not a `fact`; no competitor price and no `gap` saying which comparable price the data lacks; an `assumption` for price, cost, CAPEX or payback whose `source` is empty or `none` (it must name the numbers or files it rests on, or say "general industry knowledge, not in the data"); an equipment `data_id` that appears in no data file;
 - **wording** in every output text, excluding issue details and the critic’s opinion. An output text is a field declared with `text(what, Prose(...))` in [schema.py](../src/tai/run/schema.py): its rule (word cap, hedges, figures) is written once, and the description the model sees and the check are both built from it. `prose_fields` finds every such field in a reply (reasons' findings, changes' actions, positions' statements, the plan summary and every text in the plan fields), and each is checked against the numbers cited next to it (`number_ids` or `number_id`). A test asserts that every cap the checker enforces is in the schema the model gets. [run/lint.py](../src/tai/run/lint.py) rejects:
   - verdict words (valid, not valid, conditional, ...): code sets the label;
   - internal ids in the text (ledger ids, issue and question ids, agent ids): they belong in the id lists;

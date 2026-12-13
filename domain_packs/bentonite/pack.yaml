@@ -42,8 +42,8 @@ team:
         Unit-economics analyst. Builds cost per unit, margin, CAPEX and payback from the other
         experts' figures, keeping every number labelled as fact, inference, assumption or
         missing. Where the data lacks a price, cost or CAPEX, gives a labelled assumption with
-        why and the figures it rests on, or missing when there is no basis; never presents an
-        estimate as a fact.
+        why and its basis: the figures it rests on, or general industry knowledge stated as
+        such; never presents an estimate as a fact.
       phases: [debate, plan]
       sources: [data/03_equipment/line_composition.csv, data/04_market/markets.csv]
   # Every agent gets these in every turn, on top of its own `sources`. The idea under judgement

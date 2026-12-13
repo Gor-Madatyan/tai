@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 from tai.orchestrator.phases import (
     CHAIR_ID,
     CRITIC_ID,
+    MONEY_ESTIMATES,
     PLAN_FIELDS,
     PhaseId,
     VerdictLabel,
@@ -125,7 +126,12 @@ GAP = Prose(30)
 class NumberIn(_Strict):
     id: str = Field(description="Local id, unique in this message: n1, n2, ...")
     label: str = Field(description="What the number measures, e.g. 'Fe2O3 content of our clay'.")
-    value: float | None = Field(description="The value. null only when kind is `missing`.")
+    value: float | None = Field(
+        description=(
+            "The numeric value; null only when kind is `missing`. A quality that is not a quantity "
+            "(a colour, a product form, a text field) is not a number: state it in your text."
+        )
+    )
     unit: str = Field(description="Unit, e.g. '%', 'USD', 't/h', 'USD/t'. Use '1' for a plain count or ratio.")
     kind: NumberKind = Field(
         description=(
@@ -605,29 +611,28 @@ _STEPS: list[StepSpec] = [
     StepSpec(
         PhaseId.PLAN, "drafts", "expert",
         "Fill the plan fields you own (the fields of `section`), from your area only. Every figure "
-        "is a labelled number. A figure the data does not give (capacity target, pack size, price, "
-        "cost, CAPEX, payback) may be a labelled `assumption`: why this value, and in `source` the "
-        "numbers it rests on (a price set against the cited competitor prices, a cost built from "
-        "cited equipment and input figures). Work a figure out from other numbers as an `inference` "
-        "where you can (payback from price, cost, volume and CAPEX). A test result is never an "
-        "assumption, and a figure with no defensible basis is `missing`, with what would give it." + _PLAN_SCOPE,
+        "is a labelled number. A figure the data does not give (capacity target, pack size) may be "
+        "a labelled `assumption`: why this value, and in `source` the numbers it rests on. Work a "
+        "figure out from other numbers as an `inference` where you can. " + MONEY_ESTIMATES + " A "
+        "test result is never an assumption; any other figure with no defensible basis is "
+        "`missing`, with what would give it." + _PLAN_SCOPE,
         "section", None,
     ),
     StepSpec(
         PhaseId.PLAN, "critic_review", "critic",
         "Review every plan section shown below. Open an issue for each gap, unsourced number or "
-        "contradiction between sections, naming the agent." + _PLAN_SCOPE + _PRICE_FIELDS,
+        "contradiction between sections, naming the agent." + _PLAN_SCOPE + _PRICE_FIELDS + " " + MONEY_ESTIMATES,
     ),
     StepSpec(
         PhaseId.PLAN, "revise", "expert",
         "Revise your plan fields to address the open issues about them; mark the ones you fixed `answered`."
-        + _PLAN_SCOPE + _PRICE_FIELDS,
+        + _PLAN_SCOPE + _PRICE_FIELDS + " " + MONEY_ESTIMATES,
         "section", None,
     ),
     StepSpec(
         PhaseId.PLAN, "critic_rereview", "critic",
         "Re-review the revised sections shown below. Resolve the issues they fixed; reopen the ones they did not."
-        + _PLAN_SCOPE + _PRICE_FIELDS,
+        + _PLAN_SCOPE + _PRICE_FIELDS + " " + MONEY_ESTIMATES,
     ),
     StepSpec(
         PhaseId.PLAN, "assemble", "chair",

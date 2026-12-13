@@ -75,6 +75,19 @@ class PhaseSpec:
     writes: tuple[str, ...]  # output files this phase produces
 
 
+# The source of an assumption that rests on no number or file of the pack.
+GENERAL_KNOWLEDGE = "general industry knowledge, not in the data"
+# How the plan treats money figures the data lacks (user decision, 13.12): estimate, labelled.
+MONEY_ESTIMATES = (
+    "Price, cost per unit, CAPEX and payback are estimated, not left missing because the data "
+    "lacks them: each is a labelled `assumption` resting on cited numbers where the data has "
+    f"them, else on general industry knowledge (`source`: \"{GENERAL_KNOWLEDGE}\"; `explanation`: "
+    "the reference used and why this value), and payback is worked out from them as an "
+    "`inference`. Such an estimate is challenged for a weak basis or an implausible size, never "
+    "for being an assumption, and it never settles an issue: the data gap behind it stays."
+)
+
+
 PHASES: tuple[PhaseSpec, ...] = (
     PhaseSpec(
         id=PhaseId.INTAKE,
@@ -139,7 +152,7 @@ PHASES: tuple[PhaseSpec, ...] = (
             "target, quality checks, packaging, claims, prices, cost, CAPEX, payback) with chair "
             "moderation after every draft; the critic reviews all drafts, planners with open plan "
             "issues revise, the critic re-reviews the revised sections, and the chair writes the "
-            "plan summary. Code assembles plan.json from the fields."
+            "plan summary. Code assembles plan.json from the fields. " + MONEY_ESTIMATES
         ),
         steps=("open", "drafts", "critic_review", "revise", "critic_rereview", "assemble"),
         builtin_members=(CHAIR_ID, CRITIC_ID),
