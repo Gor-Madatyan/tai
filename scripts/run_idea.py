@@ -91,6 +91,11 @@ def report(state: RunState, run_dir: Path) -> None:
     print(f"issues {len(state.issues)} {by_status} ({len(state.open_issues('blocking'))} blocking open)")
     routed = {w: sum(1 for q in state.questions if q.chosen_by == w) for w in ("decider", "chair")}
     print(f"questions {len(state.questions)} (routed by {routed}); skipped {state.skipped}")
+    retries = sum(t.attempts - 1 for t in state.turns)
+    adjusted = sum(len(t.adjusted) for t in state.turns)
+    if state.turns:
+        wall = (datetime.fromisoformat(state.turns[-1].finished) - datetime.fromisoformat(state.turns[0].started)).total_seconds()
+        print(f"wall time {wall:.0f} s; retries {retries}; slips fixed by code {adjusted}")
     for e in state.events:
         print(f"  event: {e}")
     print(f"outputs: {', '.join(state.outputs) or '(none)'} in {run_dir}")

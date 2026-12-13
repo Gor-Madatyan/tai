@@ -11,13 +11,16 @@ run_turn(agent, phase, step, ask=, rules=, extra=, question=)
   ├─ pool = state.pools[agent] (or a new one)
   ├─ text, delivered = turn_message(...)  from the agent's inbox          (context.py)
   ├─ base = [system, first message, *pool, user: text]
+  ├─ budget = max(agent.max_tokens, floor for its effort)
   └─ up to 3 attempts:
        chat.complete(ChatRequest(base or a temporary copy, temp 0.3, max_tokens=budget,
                                  reasoning_effort, json_schema,
-                                 session_id="<run_id>:<agent>", prompt_cache=True))
-       ├─ InferenceError (not auth)    → record error, next attempt
+                                 session_id="<run_id>:<agent>", prompt_cache=True,
+                                 timeout=180 s))
+       ├─ InferenceError (not auth, or no reply within the deadline) → record error, next attempt
        ├─ finish_reason == "length"    → budget = min(2×budget, 32000), next attempt on base
-       ├─ _check: JSON? pydantic? state.check_message(rules)?
+       ├─ not valid JSON (a broken completion) → next attempt on base
+       ├─ _check: pydantic? state.normalize_message, then state.check_message(rules)?
        │     problems → base + [assistant: bad reply, user: "fix these"], next attempt
        └─ ok → state.apply_turn(...) → pool += [user: text, assistant: applied reply]
                                       → deliver(): drop delivered inbox items
@@ -63,7 +66,7 @@ Code: [run/turn.py](../src/tai/run/turn.py), [run/schema.py](../src/tai/run/sche
 - `summary`;
 - `claims[{text, number_ids}]`;
 - `numbers[{id, label, value, unit, kind, source}]`;
-- `issues_opened[{title, detail, severity}]`. The critic's issues also have `against_agent`; experts know no other agents, so theirs cannot.
+- `issues_opened[{title, detail, severity}]`. The critic's issues also have `against_agent`; experts know no other agents, so theirs cannot. In the critic's schema `against_agent` is an enum of the roster's experts and the critic (or null). The roster is fixed for a run, so the schema does not change from turn to turn.
 - `issue_updates[{issue_id, status, note}]`;
 - `ask_chair: str | null`, only when the turn allows a question (the `ask` flag).
 
@@ -103,17 +106,22 @@ user       this turn's input (context.turn_message)
 
 ## Checking a reply
 
-`_check` runs three gates, in this order:
+A reply that is not valid JSON is a **broken completion**, not a misunderstanding: the schema is enforced, so a model that understood the task returns JSON. A stalled upstream that gives up mid-reply produces exactly this. It is asked again from the base messages, without the broken reply and without a "fix this" message.
 
-1. `json.loads`
-2. `model_cls.model_validate`: the schema, enforced locally. Not every model honours strict schemas, so this matters.
+`_check` then runs three steps, in this order:
+
+1. `model_cls.model_validate`: the schema, enforced locally. Not every model honours strict schemas, so this matters.
+2. [`state.normalize_message`](../src/tai/run/state.py) fixes, in place, slips whose intent is clear, instead of spending a retry on them. Each change is listed in `TurnRecord.adjusted`:
+   - an expert's `resolved` on an issue it did not open becomes `answered` (the critic decides);
+   - the critic's `against_agent` that is not an expert or the critic becomes null (the chair assigns the issue);
+   - the chair's `call_critic` when the critic cannot be called becomes `continue`.
 3. [`state.check_message`](../src/tai/run/state.py) with the turn's `TurnRules`. The orchestrator sets these per turn: phase members, the question to route and its allowed targets, the experts that may be skipped, whether `end_phase` is allowed, whether the critic can be called, the question being answered, the failing screeners, the debaters who need a position, and the agents with a plan section.
 
 `check_message` rejects:
 
-- **numbers:** duplicate local number ids; `value: null` without kind `missing`, or a value with kind `missing`; an empty `source`; any `number_ids` entry that is neither a local id nor a ledger id;
-- **issue references:** any `issue_ids` entry that is not an issue id; the critic's `against_agent` that is not an expert or the critic;
-- **issue updates against the status rules:**
+- **numbers:** duplicate local number ids; a local id that is already a ledger id; `value: null` without kind `missing`, or a value with kind `missing`; an empty `source`; any `number_ids` entry that is neither a local id nor a ledger id;
+- **issue references:** any `issue_ids` entry that is not an issue id;
+- **issue updates against the status rules.** An update that keeps the issue's current status is not a change: it is accepted and recorded as a `note` event in the issue's history.
 
   | Who | May set |
   |---|---|
@@ -140,16 +148,18 @@ user       this turn's input (context.turn_message)
   - `not_valid` without a reason that cites an issue or a number;
 - **`plan`:** a `section_order` that names an agent without a section, or names none.
 
-There are two cosmetic safety nets that fix rather than reject: `fill_title` derives a missing issue title from the detail, and `apply_token_floors` at bootstrap raises small token budgets.
+Besides `normalize_message`, two safety nets fix rather than reject: `fill_title` derives a missing issue title from the detail, and the token floor raises small budgets (`apply_token_floors` at bootstrap, and again at every turn, so older rosters get it too). The floors are 4000, 8000 and 12000 tokens for low, medium and high reasoning effort: expert turns of 4–8K completion tokens are normal, and a cut-off reply costs a whole retry.
 
 ## Retries
 
 | Outcome of an attempt | Next attempt |
 |-----------------------|--------------|
 | `InferenceAuthError` | Raised at once. It ends the run. |
-| Other `InferenceError` (after the provider's own 3 HTTP retries) | Same messages, same budget |
+| Other `InferenceError` (after the provider's own 3 HTTP retries), including an error in a 200 body (e.g. an upstream 504) | Same messages, same budget |
+| No reply within the deadline (`REQUEST_TIMEOUT`, 180 s; `TAI_TURN_TIMEOUT` overrides it) | Same messages, same budget |
 | Cut off (`finish_reason == "length"`) | The base messages, budget doubled (capped at 32 000) |
-| JSON, schema or state problems | A **temporary copy**: base + `[assistant: bad reply, user: "rejected, fix: ..."]`. Only the latest rejection is kept. The pool is not touched. |
+| Not valid JSON (a broken completion) | The base messages, same budget |
+| Schema or state problems | A **temporary copy**: base + `[assistant: bad reply, user: "rejected, fix: ..."]`. Only the latest rejection is kept. The pool is not touched. |
 
 After 3 attempts the turn is recorded with status `failed` and `TurnFailed` is raised. Token usage, including cached and cache-write tokens, is summed over attempts in `TurnRecord.usage`. Rejected raw replies are kept, truncated to 20K characters, in `TurnRecord.rejected` for audit. They never enter a pool.
 
@@ -158,6 +168,7 @@ After 3 attempts the turn is recorded with status `failed` and `TurnFailed` is r
 [`state.apply_turn`](../src/tai/run/state.py) folds a reply into the run state:
 
 - **Numbers.** Local ids are renamed to `t<NNN>.<local>` everywhere in the message, including inside every `number_ids`. They are then added to the ledger with `by_agent` and `turn`. Numbers are never merged.
+- **Numbers** whose local id already carries this turn's prefix (`t011.n1` in turn 11) keep it, so no id is renamed twice.
 - **Issues opened** get id `I<k>`, the `phase`, `opened_by`, `against_agent` (critic only; the chair assigns the rest) and a history event.
 - **Issue updates** change the status and add a history event.
 - **`phase_opening` and `moderation` notes** go to the addressed agents' inboxes. Moderation `assignments` set `against_agent`, and its `issue_updates` mark data gaps.
@@ -167,7 +178,11 @@ After 3 attempts the turn is recorded with status `failed` and `TurnFailed` is r
 
 The processed message is stored as `TurnRecord.message`, and as the assistant message in the pool.
 
-Turn numbers come from `state.start_turn()` when a turn **starts**. Concurrent screen checks (`screen.parallel`) would otherwise share a number and collide in the ledger.
+Turn numbers come from `state.start_turn()` when a turn **starts**. Concurrent turns (the screen checks, the answers to the final question) would otherwise share a number and collide in the ledger. A reply is checked and applied with no `await` in between, so concurrent turns never interleave inside the state.
+
+## The request deadline
+
+A turn's model call has a hard wall-clock limit (`ChatRequest.timeout`, 180 s), HTTP retries included. The read timeout alone does not bound a call: OpenRouter answers `200` at once and can hold the connection open while an upstream stalls, then end with a `504` in the body or a cut-off completion. In the first smoke runs one call waited 10 minutes this way. The longest healthy turn took 35 s. Bootstrap calls are not turns: they keep the 600 s read timeout (`OPENROUTER_TIMEOUT`).
 
 ## Caching
 
@@ -180,7 +195,7 @@ Every request carries `session_id = "<run_id>:<agent>"`, so OpenRouter keeps the
 - the idea and the brief;
 - the ledger, and the issues with their history;
 - the questions, with their routing log;
-- the turns, each with its processed message, errors, rejected replies and usage;
+- the turns, each with its processed message, errors, rejected replies, the slips code fixed (`adjusted`) and usage;
 - the pools (without the system prompt and the first message), the inboxes and the skipped experts;
 - the turn counts, status, error and events;
 - the screen fails, the critic's final opinion, the final question, the verdict, and the list of output files.

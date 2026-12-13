@@ -31,7 +31,8 @@ from tai.inference import (
 from tai.orchestrator.phases import PhaseId, PhaseSettings
 from tai.run import Router, RunFailed, RunState, run_idea
 from tai.run.outputs import BareNumberError, check_no_bare_numbers
-from tai.run.schema import message_model, step_spec, strict_json_schema
+from tai.run.schema import message_model, step_spec, strict_json_schema, with_issue_targets
+from tai.run.state import Issue, TurnRecord, TurnRules
 
 Scenario = Callable[[str, str, str, str, dict[str, Any]], Any]
 S, D, V, P = PhaseId.SCREEN, PhaseId.DEBATE, PhaseId.VERDICT, PhaseId.PLAN
@@ -63,6 +64,8 @@ class Call:
     agent: str
     messages: list[tuple[str, str]]
     retry: bool  # the request carries a rejected reply (a temporary copy of the pool)
+    max_tokens: int | None = None
+    timeout: float | None = None
 
 
 @dataclass
@@ -70,6 +73,8 @@ class Recorder:
     calls: list[Call] = field(default_factory=list)
     active: int = 0
     max_active: int = 0
+    running: list[tuple[str, str]] = field(default_factory=list)
+    overlapped: set[tuple[str, str]] = field(default_factory=set)  # (phase, step) of calls that ran concurrently
 
 
 class FakeModel(ChatModel):
@@ -81,10 +86,16 @@ class FakeModel(ChatModel):
         turn = next(m.content for m in reversed(request.messages) if m.role == Role.USER and m.content.startswith("# Turn"))
         phase, step, agent = re.match(r"# Turn t\d+: phase `(\w+)`, step `(\w+)`\. You are `(\w+)`", turn).groups()
         retry = request.messages[-1].content.startswith("Your reply was rejected")
-        self.rec.calls.append(Call(phase, step, agent, [(m.role.value, m.content) for m in request.messages], retry))
+        self.rec.calls.append(
+            Call(phase, step, agent, [(m.role.value, m.content) for m in request.messages], retry, request.max_tokens, request.timeout)
+        )
         self.rec.active += 1
         self.rec.max_active = max(self.rec.max_active, self.rec.active)
+        if self.rec.running:
+            self.rec.overlapped |= {*self.rec.running, (phase, step)}
+        self.rec.running.append((phase, step))
         await asyncio.sleep(0)  # let concurrent turns interleave, if any run concurrently
+        self.rec.running.remove((phase, step))
         self.rec.active -= 1
         reply = minimal(request.json_schema.schema)
         common(phase, step, agent, turn, reply)
@@ -302,8 +313,8 @@ def test_full_run(tmp_path):
     assert state.status == "done", state.error
     calls = first_attempts(provider)
 
-    # One turn at a time.
-    assert provider.rec.max_active == 1
+    # One turn at a time, except the screen checks and the answers to the final question.
+    assert provider.rec.overlapped == {("screen", "checks"), ("verdict", "final_answer")}
 
     # The debate follows the creator's order, and the chair moderates after every expert or critic turn.
     debate = [c for c in calls if c.phase == "debate"]
@@ -580,3 +591,102 @@ def test_post_runs_runs_in_background(tmp_path, monkeypatch):
         assert (tmp_path / run_id / "state.json").exists() and run_id not in app.state.live_runs
         assert client.get(f"/runs/{run_id}").json()["verdict_method"] == "screen_fail"  # now from disk
         assert client.get("/runs/../etc").status_code == 404
+
+
+# --- slips fixed instead of retried, broken replies, the request deadline --------------------
+
+
+def _state_with_issue(status: str = "open") -> RunState:
+    state = RunState(run_id="t", pack_id="p", idea="x", idea_source="text")
+    state.issues.append(Issue(id="I1", phase=D, title="t", detail="d", severity="blocking", opened_by="critic", against_agent="raw_material", status=status))
+    return state
+
+
+def _record(n: int, agent: str) -> TurnRecord:
+    return TurnRecord(n=n, phase=D, step="rounds", agent=agent, model="m", status="ok", attempts=1, started="", finished="")
+
+
+def test_slips_are_normalized_instead_of_rejected():
+    ids = {a.id for a in ROSTER.agents}
+    state = _state_with_issue()
+    # An expert resolving an issue it did not open: answered, and the critic decides.
+    msg = {"issue_updates": [{"issue_id": "I1", "status": "resolved", "note": "fixed"}]}
+    assert state.normalize_message(msg, "raw_material", ids, TurnRules()) and msg["issue_updates"][0]["status"] == "answered"
+    assert state.check_message(msg, "raw_material", ids, TurnRules()) == []
+    # An update that keeps the status is accepted, and kept as a note in the history.
+    for agent in ("raw_material", "critic"):
+        msg = {"issue_updates": [{"issue_id": "I1", "status": "open", "note": "still open"}]}
+        assert state.normalize_message(msg, agent, ids, TurnRules()) == []
+        assert state.check_message(msg, agent, ids, TurnRules()) == []
+    state.apply_turn(_record(1, "critic"), {"issue_updates": [{"issue_id": "I1", "status": "open", "note": "still open"}]})
+    assert state.issue("I1").status == "open" and state.issue("I1").history[-1].action == "note"
+    # A real reopen by an expert is still rejected.
+    state = _state_with_issue("answered")
+    msg = {"issue_updates": [{"issue_id": "I1", "status": "open", "note": "x"}]}
+    assert state.check_message(msg, "raw_material", ids, TurnRules())
+    # The critic aiming an issue at the chair: null, the chair assigns it.
+    msg = {"issues_opened": [{"title": "t", "detail": "d", "severity": "minor", "against_agent": "chair"}]}
+    assert state.normalize_message(msg, "critic", ids, TurnRules()) and msg["issues_opened"][0]["against_agent"] is None
+    # The chair calling the critic when it cannot be called: continue.
+    msg = {"moderation": {"notes": [], "assignments": [], "issue_updates": [], "route": None, "next": {"action": "call_critic", "agent": None}}}
+    state.normalize_message(msg, "chair", ids, TurnRules(can_call_critic=False))
+    assert msg["moderation"]["next"]["action"] == "continue"
+
+
+def test_local_number_ids_are_renamed_once():
+    state = RunState(run_id="t", pack_id="p", idea="x", idea_source="text")
+    msg = {"numbers": [number("t011.n1", 1.0), number("n2", 2.0)], "claims": [{"text": "x", "number_ids": ["t011.n1", "n2"]}]}
+    out = state.apply_turn(_record(11, "raw_material"), msg)
+    assert set(state.numbers) == {"t011.n1", "t011.n2"} and out["claims"][0]["number_ids"] == ["t011.n1", "t011.n2"]
+    # A local id that copies an existing ledger id is ambiguous: rejected.
+    msg = {"numbers": [number("t011.n1", 3.0)]}
+    assert any("already a ledger id" in e for e in state.check_message(msg, "raw_material", set(), TurnRules()))
+
+
+def test_critic_schema_names_only_experts_and_the_critic():
+    schema = strict_json_schema(message_model(step_spec(D, "review", "critic")))
+    field = with_issue_targets(schema, ["critic", "raw_material"])["properties"]["issues_opened"]["items"]["properties"]["against_agent"]
+    assert field["anyOf"] == [{"type": "string", "enum": ["critic", "raw_material"]}, {"type": "null"}]
+
+
+def test_broken_reply_is_asked_again_fresh_with_floor_and_deadline(tmp_path):
+    broken = {"n": 0}
+
+    def scenario(phase, step, agent, user, r):
+        if step == "normalize" and broken["n"] == 0:
+            broken["n"] += 1
+            return '{"summary": "Th'  # a stalled upstream gave up mid-reply
+        if step == "checks":
+            r["screen_check"]["result"] = "fail"
+            r["screen_check"]["checks"] = [{"requirement": "x", "status": "fail", "reason": "y", "number_ids": []}]
+        return None
+
+    state, provider = run(scenario, tmp_path)
+    intake = [c for c in provider.rec.calls if c.step == "normalize"]
+    assert len(intake) == 2 and not intake[1].retry and intake[1].messages == intake[0].messages
+    [t1] = [t for t in state.turns if t.n == 1]
+    assert t1.status == "ok" and "broken reply" in t1.errors[0]
+    # The token floor applies to old rosters at turn time (fake agents have 1000 at low effort).
+    assert {c.max_tokens for c in provider.rec.calls} == {4000}
+    assert {c.timeout for c in provider.rec.calls} == {180.0}
+
+
+def test_request_deadline_bounds_a_stalled_call():
+    import httpx
+
+    from tai.inference import InferenceError, Message
+    from tai.inference.openrouter import OpenRouterProvider
+
+    async def stall(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(5)
+        return httpx.Response(200, json={})
+
+    async def go() -> None:
+        provider = OpenRouterProvider("k", transport=httpx.MockTransport(stall))
+        provider._supported = {}
+        with pytest.raises(InferenceError, match="no reply within"):
+            await provider.chat_model("m/x").complete(ChatRequest(messages=[Message.user("hi")], timeout=0.05))
+        await provider.aclose()
+
+    asyncio.run(go())
+

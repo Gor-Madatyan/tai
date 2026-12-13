@@ -85,7 +85,7 @@ The retry policy:
 
 ## 5. Code fixes after acceptance
 
-- `apply_token_floors` raises `max_tokens` to 1000, 2000 or 4000 for low, medium or high reasoning effort. Reasoning tokens count toward `max_tokens`, and a high-effort agent with a small budget returns cut-off JSON.
+- `apply_token_floors` raises `max_tokens` to 4000, 8000 or 12000 for low, medium or high reasoning effort (the turn layer applies the same floor again at every turn, so older rosters get it too). Reasoning tokens count toward `max_tokens`, and a high-effort agent with a small budget returns cut-off JSON.
 - `assign_phases`: the chair gets every phase (it opens and moderates them) and the critic gets `[screen, debate, verdict, plan]` (from `BUILTIN_PHASES`). Pinned phases override the creator's tags. Remaining tags are deduplicated and sorted into phase order. `assemble_pack` resets the built-in phases the same way, so an older `roster.json` still runs; a roster without `order` falls back to roster order.
 - `attach_sources`: each agent's `sources` (its primary files) become `shared_sources` plus its required role's own sources, resolved to concrete paths. Experts the creator invented (not required roles) and the critic get only the shared ones.
 

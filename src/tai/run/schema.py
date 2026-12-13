@@ -473,3 +473,18 @@ def strict_json_schema(model: type[BaseModel]) -> dict[str, Any]:
         return out
 
     return walk(raw)
+
+
+def with_issue_targets(schema: dict[str, Any], targets: list[str]) -> dict[str, Any]:
+    """Limit `issues_opened[].against_agent` in a strict schema to `targets` (or null). The list is
+    the roster's experts and the critic, fixed for a run, so the schema stays the same from turn to
+    turn and does not disturb prompt caching."""
+    issues = schema.get("properties", {}).get("issues_opened")
+    if not issues:
+        return schema
+    field = issues["items"]["properties"].get("against_agent")
+    if field is None:
+        return schema
+    field.pop("type", None)
+    field["anyOf"] = [{"type": "string", "enum": sorted(targets)}, {"type": "null"}]
+    return schema

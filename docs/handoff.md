@@ -2,7 +2,7 @@
 
 Status as of 13.12.2026. Deadline 16.12; we aim for 15.12.
 
-This handoff replaces the previous one (in git history: `0ff5c39:docs/handoff.md`). It is written for whoever works on the system next. **The new speaking model is built** on branch `speaking-model` and passes the offline tests. It has **not yet run against real models**: that is the next step, and it needs the user's approval (paid API calls).
+This handoff replaces the previous one (in git history: `0ff5c39:docs/handoff.md`). It is written for whoever works on the system next. **The new speaking model is built** on branch `speaking-model` and passes the offline tests. The **first smoke runs** (sample C, P02, P01, with the user's approval) worked end to end; they showed long wall times, stalled calls and avoidable retries, which were fixed the same day (see [First smoke runs](#first-smoke-runs-1312)). The fixes have not been run against a real model yet.
 
 Read [CLAUDE.md](../CLAUDE.md) for the hard rules, then [speaking-model.md](speaking-model.md) for the design, and [run-lifecycle.md](run-lifecycle.md) and [turn-layer.md](turn-layer.md) for the code.
 
@@ -12,9 +12,9 @@ Read [CLAUDE.md](../CLAUDE.md) for the hard rules, then [speaking-model.md](spea
 |---|---|---|
 | Phases, bootstrap, turn layer, orchestrator, output writers, API, CLI | **rebuilt for the new model** (sequential, chair-led) | [orchestrator/](../src/tai/orchestrator/), [bootstrap/](../src/tai/bootstrap/), [run/](../src/tai/run/), [api/](../src/tai/api/) |
 | Routing model | built: Perplexity Decider through OpenRouter's Decisions API; the chair routes below 0.6 or on failure | [run/router.py](../src/tai/run/router.py), [inference/openrouter.py](../src/tai/inference/openrouter.py) |
-| Offline tests | 15 tests, new model, all pass | [tests/test_orchestrator.py](../tests/test_orchestrator.py) |
+| Offline tests | 20 tests, new model, all pass | [tests/test_orchestrator.py](../tests/test_orchestrator.py) |
 | Docs | updated to the new model; [current-state.md](current-state.md) is kept as the **old-model baseline** | [docs/](.) |
-| Runs with real models (new model) | **not started**; need the user's approval | — |
+| Runs with real models (new model) | 3 smoke runs done (sample C, P02, P01); sample A stopped mid-run; the fixes they led to are not yet run | `outputs/dev/20261213-14*` (gitignored) |
 | Smoke acceptance of the old model (12 runs) | passed; measured in [current-state.md](current-state.md) | `outputs/dev/` (gitignored; old state format, `GET /runs/{id}` answers 409) |
 | Deliverable runs (`outputs/<run_id>/`) | not started; after the first runs of the new model | — |
 
@@ -123,7 +123,7 @@ The handoff's build steps 1–11 are done:
    - questions are routed, answered, delivered, and the asker continues, with one nested question allowed;
    - `next` is applied after each turn;
    - a failed chair turn raises `RunFailed`;
-   - `asyncio.gather` remains only for `screen.parallel`.
+   - `asyncio.gather` remained only for `screen.parallel` (since the first smoke runs, also for the answers to the final question).
 7. **Routing model:** see the result below.
 8. **Persistence and API:**
    - `state.json` is written once, at the end or on failure;
@@ -151,14 +151,44 @@ The handoff's build steps 1–11 are done:
 
 **Caching result (13.12):** OpenRouter's docs say a manual `provider.order` turns sticky routing off. So instead of pinning a provider, every request carries `session_id = <run_id>:<agent>`. Anthropic models get the top-level `cache_control`, and `Usage` records `cached_tokens` and `cache_write_tokens`. Whether a different `response_format` per step breaks the cache could not be checked offline; it is to-do item 1.
 
+## First smoke runs (13.12)
+
+The user approved runs on the **smoke profile** (every agent on `meta/muse-ember-1.1:free`, the creator on `deepseek/deepseek-v4.1-flash-1017`). One roster was bootstrapped and reused. Runs are in `outputs/dev/` (gitignored).
+
+| Idea | Verdict (method) | Turns (chair) | Wall time | Prompt tokens (cached) | Completion | Issues by status | Questions (routed by) | Retries |
+|---|---|---|---|---|---|---|---|---|
+| sample C | not_valid (screen_fail) | 6 (3) | 97 s | 234K (0) | 10K | 7 open | 0 | 0 |
+| P02 | not_valid (chair) | 25 (13) | 503 s | 1.58M (739K) | 68K | 27 data_gap, 4 resolved | 2 (chair 2) | 4 |
+| P01 | conditional (chair) | 59 (28) | 844 s | 4.35M (2.65M) | 118K | 24 data_gap, 6 resolved, 4 open, 3 answered | 5 (decider 1, chair 4) | 7 |
+| sample A | stopped by the user mid-debate | — | — | — | — | — | — | — |
+
+What they showed:
+
+- **The model works end to end.** Sample C is still the trap (`raw_material` fails on colour; the critic confirmed). P02 was a screen fail in the old model; this time the critic did not confirm it, and the chair decided `not_valid` after the debate. P01 was a tally `not_valid` in the old model; the chair now decided `conditional`, with a plan. Most missing data ends as `data_gap`, not as open blocking issues.
+- **Caching works on the free Meta endpoint:** 61% of P01's prompt tokens and 47% of P02's were cached. Sample C shows 0 because no agent spoke often enough to reuse a prefix.
+- **Wall time is about 4× the old model's** (P01: 844 s against 223 s). There are no gaps between turns; it is all model time, about 14 s per turn. The chair's moderation is 23% of it (21 turns, 189 s in P01).
+- **Stalled calls.** Sample A's intake call waited 10 minutes and returned a reply cut off after 12 characters; its screen critic got three upstream 504s in a row (about 3.5 minutes each) and was skipped. OpenRouter answers `200` at once and holds the connection while the free upstream stalls, so the 600 s read timeout did not help.
+- **Retries cost about 18% of P01's time.** 7 of 59 turns needed a second attempt: experts or the critic "updating" an issue to the status it already had (4 in P01 and P02), cut-offs at `max_tokens` 4000 (2), the critic aiming an issue at the chair (2), the critic marking an issue `answered` (1), an expert resolving an issue it did not open (1), the chair calling the critic when it could not (1).
+- **A bug:** P02's verdict cites `t011.t011.n1`: an agent wrote its local number id with its own turn prefix, and code added the prefix again.
+
+**Fixed after the runs (13.12):**
+
+- a **180 s deadline per model call** (`TAI_TURN_TIMEOUT`); a stalled call fails and the turn tries again;
+- a **broken (non-JSON) reply** is asked again from the clean messages, without "fix this";
+- **slips with a clear intent are fixed by code**, not retried (`normalize_message`, listed in `TurnRecord.adjusted`); an update that keeps an issue's status is applied as a note;
+- the **critic's `against_agent`** is an enum of the roster's experts and the critic;
+- the **status rules** are spelled out in the experts' and the critic's instructions;
+- **token floors** raised to 4000, 8000 and 12000 (low, medium, high effort), also applied at turn time;
+- the **final answers** run at the same time, and **`screen.parallel`** is on by default;
+- **local number ids** that already carry the turn's prefix are not renamed again; a local id that copies an existing ledger id is rejected;
+- 5 new offline tests (20 in all).
+
 ## To do
 
-1. **First runs of the new model (needs the user's approval: paid API calls).**
-   - Bootstrap once on the dev profile, and save the roster: old rosters have no `order`, and their prompts name other agents.
-   - Run sample C, P02, P01 and two conditional ideas.
-   - Compare with [current-state.md](current-state.md): turns (and how many are the chair's), tokens, cached tokens, wall time, issues by status, questions and how they were routed, and the verdict spread.
-   - Check whether a step change (a new `response_format`) drops the cached tokens, per provider, and report it.
-   - Estimate: about 70–80 sequential turns and 10–15 minutes per run.
+1. **Rerun after the fixes (needs the user's approval: API calls).**
+   - On the smoke profile with the saved roster (bootstrap again if it is lost): P01, sample A and sample B. Compare wall time, retries and `adjusted` with the table above. Expected: P01 about 9–10 minutes, and no call longer than 3 minutes.
+   - Then the dev profile (paid DeepSeek): check whether a step change (a new `response_format`) drops the cached tokens, per provider, and report it.
+   - Optional, if wall time is still too long: let code skip the chair's moderation after a turn that asked nothing, opened no blocking issue and changed no status. This changes the design (the chair would no longer see every turn as it happens), so it needs the user's decision.
 2. **What `conditional` means.** In the old model, 9 of 12 smoke runs were `conditional`, because agents marked missing data as blocking. The `decide` task now says that missing data alone is a data gap, not a condition. Check the spread in the first runs and tune the task text if needed.
 3. **Tune after the first runs.** Revisit the caps (D5), the router threshold, the moderation prompt (length of the extra text) and the cache TTL. Check that the chair's notes name no agents to experts: rejected attempts show up in `TurnRecord.errors`.
 4. **Deliverable runs.** Ideas A, B, C and P01–P09 with `--out outputs`; each run saves its `roster.json`. Before committing `outputs/<run_id>/`, decide what goes in. `state.json` holds the idea text, quotes from `data/` and every pool, and `data/` must never be made public. The safe default is to commit `verdict.json`, `plan.json` and `roster.json` only. **Waiting for the user's answer.**
@@ -188,6 +218,8 @@ curl -X POST localhost:8000/runs -H 'content-type: application/json' -d '{"idea"
 - **A failing chair turn fails the run.** Watch the chair's rejected attempts in the first runs (`TurnRecord.errors` on `moderate` turns): a model that keeps naming agents to experts, or proposing `end_phase` too early, will burn its retries.
 - **Rosters are not reproducible.** Keep the `roster.json` of the runs you deliver; the script writes it into each run directory.
 - **Pools must only grow.** Any edit to an earlier message (renaming ids, trimming, reordering) silently breaks prompt caching and makes runs much more expensive. Append only.
+- **Free models stall.** The free Meta endpoint sometimes holds a call for minutes and then returns a 504 inside a `200`, or a reply cut off after a few characters. The 180 s deadline bounds this; on the free profile expect some skipped expert or critic turns when the upstream is busy.
+- **Keep `response_format` stable within an agent's pool.** Per-turn enums (for example the chair's allowed `next` actions) would change the schema from turn to turn and may break the prompt cache; normalize or check in code instead.
 - **Cache lifetime.** Provider caches expire after a few minutes. In a sequential run an expert may wait longer than that between turns, so expect some cache misses. Measure them; don't guess.
 - **Data rules.** `data/` is confidential and gitignored. It may be sent to the LLM API only. Never contact the companies or suppliers named in it.
 - **LLM gateway.** All LLM calls go through OpenRouter, including the routing model. Do not use the Anthropic SDK.

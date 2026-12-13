@@ -9,7 +9,7 @@ intake -> screen -+-> debate -> verdict -+-> plan -> end
 
 `run_idea(provider, pack, state, run_dir, router=None)` loops: it runs the phase's runner and asks `next_phase(phase, screen_failed=..., verdict=...)` for the next phase. When the loop ends, `status` is set to `done` and `state.json` is written. That file is written **only once**: at the end, or when the run fails. A `RunFailed` exception propagates after the state is saved. Any other exception is wrapped: the state becomes `failed` with `"<Type>: <message>"`, is saved, and a `RunFailed` is raised. There is no resume.
 
-**One turn at a time.** No two turns run concurrently, except the screen checks when the pack sets `screen.parallel: true`.
+**One turn at a time.** No two turns run concurrently, with two exceptions where the turns are independent: the screen checks (`screen.parallel`, on by default) and the debaters' answers to the chair's final question.
 
 ## Building blocks
 
@@ -38,7 +38,7 @@ For the bentonite roster: E = 5 debate experts, S = 2 screeners, P = 5 planners,
 ### screen
 
 1. The chair opens the phase: one note for each screener and for the critic.
-2. The screeners run `checks` in the creator's order, or concurrently with `screen.parallel`. Each returns `screen_check {result: pass|fail, checks[]}`. Missing data is `unknown`, not a fail.
+2. The screeners run `checks` concurrently (`screen.parallel`, the default), or in the creator's order when the pack sets `screen.parallel: false`. Each returns `screen_check {result: pass|fail, checks[]}`. Missing data is `unknown`, not a fail.
 3. The critic **always** runs `critic_review`. It gives one `fail_reviews` entry per failing screener (the list stays empty if nobody failed), and it may open issues on passes for the debate.
 4. Every fail the critic confirmed goes into `state.screen_fails`, with the failed checks. If the critic's turn fails, the fails count as **unconfirmed** and the debate goes ahead.
 
@@ -69,7 +69,7 @@ for pass in 1..R:                       pass 1 = step `openings`, later = `round
 1. **Debaters.** These are the debate experts with at least one successful debate turn. If there are none, the run fails.
 2. **`critic_final`.** The critic updates the issue statuses one last time and gives `final_opinion {label, reasons[]}`. This is also the critic's end-of-debate review (D7). If the turn fails, it is skipped.
 3. **`final_question`.** The chair may ask one question (`null` to ask none).
-4. **`final_answer`.** If the chair asked, the question goes to each debater's inbox, and each debater answers in debate order with `{text, leaning}`. One turn is always kept for the decision.
+4. **`final_answer`.** If the chair asked, the question goes to each debater's inbox, and the debaters answer **at the same time** with `{text, leaning}`. They answer the same question independently and see no one else's answer, so the order does not matter. One turn is always kept for the decision; debaters beyond the room left are logged and skipped.
 5. **`decide`.** The chair returns a `decision`:
    - `label`;
    - `reasons[]` and `conditions[]`, each `{text, issue_ids, number_ids}`;
@@ -103,7 +103,7 @@ These are checked in `RunState.check_caps` before every turn. A failed turn stil
 | question depth (1 = no nested question) | 2 | 3 | `phases.max_request_depth` |
 | intake turns | 2 | 10 | `phases.intake.max_turns` |
 | screen turns | 8 | 20 | `phases.screen.max_turns` |
-| screen checks run concurrently | false | — | `phases.screen.parallel` |
+| screen checks run concurrently | true | — | `phases.screen.parallel` |
 | debate passes / turns | 3 / 150 | 5 / 250 | `phases.debate.max_rounds`, `.max_turns` |
 | verdict turns | 12 | 20 | `phases.verdict.max_turns` |
 | plan revisions / turns | 1 / 100 | 2 / 200 | `phases.plan.max_revisions`, `.max_turns` |
@@ -115,6 +115,7 @@ Phase caps count every turn, the chair's included. The chair moderates after eve
 | Situation | Effect |
 |-----------|--------|
 | An expert or critic turn fails after 3 attempts, or hits a cap | Event logged, turn skipped |
+| A model call gets no reply within 180 s | That attempt fails and the turn tries again (see [turn-layer.md](turn-layer.md#the-request-deadline)) |
 | **A chair turn fails after 3 attempts** | `RunFailed`; status `failed`; the reason in `state.error`; `state.json` written |
 | `InferenceAuthError` (401/403) | Not caught; the run ends as `failed` |
 | The debate has no successful expert turn | `RunFailed` |

@@ -129,7 +129,8 @@ Risk: genuinely unknowable ideas end up `valid` or `not_valid` too easily. Keep 
 | No resume. `run_idea` always starts at intake, so a crash late in a paid run loses everything. | [orchestrator.py](../src/tai/run/orchestrator.py) | Restart from the saved state at a phase boundary (the state already has `phase`, `votes`, `verdict_label`, ...) |
 | No cancel endpoint, and server tasks are not cancelled at shutdown | [api/runs.py](../src/tai/api/runs.py) | `DELETE /runs/{id}` cancelling the task, and cancelling `app.state.runs` in the lifespan exit |
 | Cost and cache reporting | [scripts/run_idea.py](../scripts/run_idea.py) `report` | Per-phase tokens and cost, and cached tokens (lever 3) |
-| Rejected retries resend the full prompt | [turn.py](../src/tai/run/turn.py) | Fine for now. With caching (lever 3) the resend becomes cheap. |
+| Rejected retries resend the full prompt | [turn.py](../src/tai/run/turn.py) | Fine for now. With caching (lever 3) the resend becomes cheap. Since the first smoke runs, slips with a clear intent are fixed by code instead of retried, and a broken reply is asked again without being sent back. |
+| A stalled upstream can hold a call for minutes (OpenRouter answers `200` and keeps the connection open) | [openrouter.py](../src/tai/inference/openrouter.py) | Fixed: run turns set a 180 s deadline per call (`TAI_TURN_TIMEOUT`). |
 
 ## 10. Measure before and after
 

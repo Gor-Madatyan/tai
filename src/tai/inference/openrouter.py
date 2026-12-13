@@ -194,7 +194,14 @@ class OpenRouterChatModel(ChatModel):
 
     async def complete(self, request: ChatRequest) -> ChatResponse:
         supported = await self._provider.supported_parameters(self.model_id)
-        data = await self._provider.post("/chat/completions", self._payload(request, supported))
+        post = self._provider.post("/chat/completions", self._payload(request, supported))
+        try:
+            # The read timeout alone does not bound a call: OpenRouter answers 200 at once and can
+            # hold the connection open while an upstream stalls, then end with a 504 in the body
+            # or a cut-off completion. The deadline covers the whole call, HTTP retries included.
+            data = await asyncio.wait_for(post, request.timeout) if request.timeout else await post
+        except TimeoutError:
+            raise InferenceError(f"no reply within {request.timeout:.0f} s") from None
         # OpenRouter can return HTTP 200 with an error body (e.g. upstream failure).
         if "error" in data:
             raise InferenceResponseError(f"OpenRouter error: {data['error']}")

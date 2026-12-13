@@ -46,7 +46,7 @@ class LedgerNumber(BaseModel):
 class IssueEvent(BaseModel):
     turn: int
     agent: str
-    action: Literal["opened", "open", "answered", "resolved", "data_gap", "assigned"]
+    action: Literal["opened", "open", "answered", "resolved", "data_gap", "assigned", "note"]  # note: an update that kept the status
     note: str
 
 
@@ -105,6 +105,7 @@ class TurnRecord(BaseModel):
     message: dict[str, Any] | None = None  # the reply after apply_turn (ledger ids, issue ids)
     errors: list[str] = Field(default_factory=list)  # one line per rejected attempt
     rejected: list[str] = Field(default_factory=list)  # the raw rejected replies (truncated), for audit
+    adjusted: list[str] = Field(default_factory=list)  # slips code fixed in the accepted reply (normalize_message)
     usage: Usage = Field(default_factory=Usage)
     started: str
     finished: str
@@ -256,6 +257,37 @@ class RunState(BaseModel):
 
     # --- checking and applying a reply ----------------------------------------------------------
 
+    def normalize_message(self, msg: dict[str, Any], agent: str, roster_ids: set[str], rules: TurnRules) -> list[str]:
+        """Fix, in place, slips in a schema-valid reply whose intent is clear, instead of spending a
+        retry on them. Returns one line per change. Runs before `check_message`.
+
+        - an expert's `resolved` on an issue it did not open becomes `answered` (the critic decides);
+        - the critic's `against_agent` that is not an expert or the critic becomes null (the chair
+          assigns the issue);
+        - the chair's `call_critic` when the critic cannot be called becomes `continue`.
+        An update that keeps an issue's status is not a slip: it is applied as a note. A local
+        number id written with this turn's own prefix (`t011.n1` in turn 11) is kept as it is by
+        `apply_turn`."""
+        changes: list[str] = []
+        role = agent_role(agent)
+        if role == "expert":
+            for u in msg.get("issue_updates", []):
+                issue = self.issue(u["issue_id"])
+                if issue and u["status"] == "resolved" and issue.status != "resolved" and issue.opened_by != agent:
+                    u["status"] = "answered"
+                    changes.append(f"issue_updates {issue.id}: `resolved` -> `answered` (only the opener or the critic resolves)")
+        if role == "critic":
+            for i in msg.get("issues_opened", []):
+                target = i.get("against_agent")
+                if target is not None and (target not in roster_ids or target == CHAIR_ID):
+                    i["against_agent"] = None
+                    changes.append(f"issue {i['title']!r}: against_agent {target!r} -> null (the chair assigns it)")
+        mod = msg.get("moderation")
+        if mod is not None and mod["next"]["action"] == "call_critic" and not rules.can_call_critic:
+            mod["next"] = {"action": "continue", "agent": None}
+            changes.append("moderation.next: `call_critic` -> `continue` (the critic cannot be called now)")
+        return changes
+
     def check_message(self, msg: dict[str, Any], agent: str, roster_ids: set[str], rules: TurnRules) -> list[str]:
         """Problems with a schema-valid reply, as lines to send back to the agent. Empty = ok."""
         errors: list[str] = []
@@ -271,6 +303,8 @@ class RunState(BaseModel):
                 errors.append(f"number {n['id']} is kind `missing` but has a value; use null or another kind")
             if not n["source"].strip():
                 errors.append(f"number {n['id']} has an empty source")
+        for x in sorted(set(local) & set(self.numbers)):
+            errors.append(f"number id {x!r} in `numbers` is already a ledger id; give new numbers short local ids such as n1")
         known = set(local) | set(self.numbers)
         for ref in sorted(set(collect_ids(msg, "number_ids")) - known):
             errors.append(f"number id {ref!r} is referenced but is neither in your `numbers` nor in the ledger")
@@ -348,6 +382,8 @@ class RunState(BaseModel):
         if issue is None:
             return [f"issue_updates: {u['issue_id']!r} is not an issue id"]
         status = u["status"]
+        if status == issue.status:
+            return []  # no change of status: applied as a note
         if role == "critic":
             if status == "answered":
                 return [f"issue_updates {issue.id}: the critic resolves, reopens or marks data gaps; it does not answer"]
@@ -397,7 +433,8 @@ class RunState(BaseModel):
         """Fold a checked reply into the state. Returns the reply with ledger and issue ids."""
         t, agent = record.n, record.agent
         prefix = f"t{t:03d}."
-        rename = {n["id"]: prefix + n["id"] for n in msg.get("numbers", [])}
+        # A local id already written with this turn's prefix keeps it (no `t011.t011.n1`).
+        rename = {n["id"]: n["id"] if n["id"].startswith(prefix) else prefix + n["id"] for n in msg.get("numbers", [])}
         msg = _rename_number_refs(msg, rename)
         for n in msg.get("numbers", []):
             n["id"] = rename[n["id"]]
@@ -442,7 +479,11 @@ class RunState(BaseModel):
 
     def _set_status(self, issue_id: str, status: str, turn: int, agent: str, note: str) -> None:
         issue = self.issue(issue_id)
-        if issue is None or issue.status == status:
+        if issue is None:
+            return
+        if issue.status == status:
+            if note.strip():
+                issue.history.append(IssueEvent(turn=turn, agent=agent, action="note", note=note))
             return
         issue.status = status  # type: ignore[assignment]
         issue.history.append(IssueEvent(turn=turn, agent=agent, action=status, note=note))  # type: ignore[arg-type]

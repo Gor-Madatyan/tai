@@ -58,6 +58,9 @@ class ChatRequest:
     session_id: str | None = None
     # Ask for prompt caching where a model needs it requested explicitly (Anthropic models).
     prompt_cache: bool = False
+    # Hard wall-clock limit for the whole call, retries included, in seconds. None: only the
+    # provider's own HTTP timeouts apply (a stalled upstream can then hold the call for minutes).
+    timeout: float | None = None
 
 
 @dataclass(frozen=True)

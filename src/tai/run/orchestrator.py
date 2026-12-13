@@ -4,17 +4,17 @@
                       +--(confirmed fail)--> verdict  +--(not_valid)--> end
 
 The phase order comes from `next_phase`; this module runs the turns inside each phase (see
-docs/speaking-model.md). No two turns run at once, except the screen checks when the pack sets
-`screen.parallel`.
+docs/speaking-model.md). No two turns run at once, except the screen checks (`screen.parallel`,
+on by default) and the debaters' answers to the chair's final question: both are independent.
 
     intake:  chair normalize
-    screen:  chair open -> screeners in creator order -> critic review
+    screen:  chair open -> screeners' checks (concurrent, or in creator order) -> critic review
              -> a confirmed fail: verdict, with the label fixed at not_valid by code
     debate:  chair open; for each pass: each expert in creator order (minus skipped ones) speaks,
              then the chair moderates; a question to the chair is routed (decision model, else the
              chair), answered, delivered, and the asker continues; the chair's `next` may call the
              critic, skip an expert or end the phase
-    verdict: critic final opinion -> chair final question (optional) -> experts answer
+    verdict: critic final opinion -> chair final question (optional) -> experts answer (concurrently)
              -> chair decides the label and every expert's position
     plan:    chair open -> drafts in order, with moderation -> critic review (+ moderation)
              -> revise (planners with open plan issues) -> critic re-review -> chair assemble
@@ -391,12 +391,15 @@ class _Run:
         question = (fq.message["final_question"]["question"] or "").strip()
         if question:
             state.final_question = question
-            for a in debaters:
-                if not self.room(phase, 2):  # keep one turn for the decision
-                    self.event(f"verdict: no room for {a}'s final answer")
-                    continue
+            # The debaters answer the same question independently and see no one else's answer,
+            # so they answer at the same time. One turn is kept for the decision.
+            room = max(self.state.turns_left(phase, self.settings) - 1, 0)
+            answering = debaters[:room]
+            for a in debaters[room:]:
+                self.event(f"verdict: no room for {a}'s final answer")
+            for a in answering:
                 state.send(a, InboxItem(kind="note", turn=fq.n, text=f"Final question: {question}"))
-                await self.turn(a, phase, "final_answer")
+            await asyncio.gather(*(self.turn(a, phase, "final_answer") for a in answering))
         issues = "\n".join(
             f"- {i.id} [{i.severity}, {i.status}] against `{i.against_agent}`: {i.title}" for i in state.issues
         ) or "(none)"

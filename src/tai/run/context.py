@@ -32,7 +32,8 @@ RULES = """\
 - Use only the idea text, the documents and what you are told in this conversation. Do not \
 invent facts, suppliers, prices or figures. Where data is missing, say so: add a number with \
 kind `missing` and say what data or test would give it.
-- Every number you state goes into `numbers` with a local id (n1, n2, ...), value, unit, kind and \
+- Every number you state goes into `numbers` with a short local id (n1, n2, ...; code turns it \
+into a ledger id), value, unit, kind and \
 source. Claims and payload fields refer to numbers by id in `number_ids`; to reuse a number that \
 already has a ledger id (e.g. t003.n1), cite that id instead of adding it again.
 - Raise a problem as an issue; change an issue's status only with evidence. Refer to issues by id (I1, I2, ...).
@@ -43,12 +44,19 @@ HOW_EXPERT = """\
 You work with the chair, who runs the process. Each turn you get one message with your task, \
 what the chair passed on to you and the answer to any question you asked. You may ask the chair \
 one question in `ask_chair` when the step allows it; the chair gets you an answer. You answer \
-only to the chair."""
+only to the chair.
+Issue statuses you may set: `answered` when your work addresses the issue, `data_gap` when only \
+missing data could settle it, and `resolved` only on an issue you opened; whether an answer \
+holds on any other issue is decided in review. Leave a status alone when nothing changed."""
 
 HOW_CRITIC = """\
 You review the other agents' work. Each turn you get every turn the other agents took since your \
 last one, and what the chair passed on to you. Name the agent each problem comes from \
-(`against_agent`). You may ask the chair one question in `ask_chair` when the step allows it."""
+(`against_agent`: an expert or yourself, never the chair). You may ask the chair one question in \
+`ask_chair` when the step allows it.
+Issue statuses you may set: `resolved` when an answer holds, `data_gap` when only missing data \
+could settle the issue, and `open` to reopen an `answered` or `data_gap` issue whose answer does \
+not hold. Never `answered`: that is the experts' status. Leave a status alone when nothing changed."""
 
 HOW_CHAIR = """\
 You run the process; code enforces it. You open each phase with a note for each member, and \

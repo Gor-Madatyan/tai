@@ -193,7 +193,7 @@ class IntakeSettings(_Strict):
 
 class ScreenSettings(_Strict):
     max_turns: int = _turns(8, 20)
-    parallel: bool = Field(False, description="Run the screeners' checks concurrently instead of in order.")
+    parallel: bool = Field(True, description="Run the screeners' checks concurrently instead of in order (they are independent).")
 
 
 class DebateSettings(_Strict):

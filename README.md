@@ -7,7 +7,8 @@ How the system works, what the runs show and where to optimise it: [docs/README.
 | Env var | Meaning |
 |---------|---------|
 | `OPENROUTER_API_KEY` | OpenRouter key. |
-| `OPENROUTER_TIMEOUT` | Seconds to wait for one model response (default 600), or `none` to wait indefinitely. Connecting always times out after 10 s. |
+| `OPENROUTER_TIMEOUT` | Read timeout in seconds for one HTTP response (default 600), or `none` to wait indefinitely. Connecting always times out after 10 s. Bootstrap calls rely on it. |
+| `TAI_TURN_TIMEOUT` | Hard wall-clock limit in seconds for one model call in a run turn, retries included (default 180). A stalled call fails and the turn tries again. |
 | `AGENT_CREATOR_MODEL` | Model that designs the expert team when a pack is pushed. |
 | `AGENT_MODEL_PROFILE` | `prod` (default) uses `config/model_catalog.yaml`. `dev` uses `config/model_catalog.dev.yaml` (deepseek everywhere, free Meta model as Critic). `smoke` uses `config/model_catalog.smoke.yaml` (free Meta model only, for plumbing tests). |
 | `AGENT_MODEL_CATALOG` | Explicit path to a model catalog YAML. Wins over `AGENT_MODEL_PROFILE`. Relative to the working directory. |
@@ -127,7 +128,7 @@ intake -> screen -+-> debate -> verdict -+-> plan -> end
 | `verdict` | chair + critic (+ debate experts for the final question) | critic's final opinion -> chair's final question -> experts answer -> chair decides | not_valid ends the run | `verdict.json` |
 | `plan`    | chair + ≥1 tagged expert + critic | chair opens -> drafts in order (moderated) -> critic review -> revise (×`max_revisions`) -> critic re-review -> chair assembles | | `plan.json` |
 
-Agents speak one at a time. Experts know only the chair: they ask it questions (`ask_chair`), and it routes each question to the agent best placed to answer, with the decision model above the threshold. Verdict labels are `valid`, `conditional` and `not_valid`. There are no votes: the chair decides the label from the record and states every debate expert's final position with the issues and numbers it relies on. Code checks the decision (for example, no `valid` while a blocking issue is open). After a confirmed screen fail, code fixes the label at `not_valid` and the chair only explains it. See [docs/speaking-model.md](docs/speaking-model.md).
+Agents speak one at a time, except the screen checks and the answers to the chair's final question, which are independent and run at the same time. Experts know only the chair: they ask it questions (`ask_chair`), and it routes each question to the agent best placed to answer, with the decision model above the threshold. Verdict labels are `valid`, `conditional` and `not_valid`. There are no votes: the chair decides the label from the record and states every debate expert's final position with the issues and numbers it relies on. Code checks the decision (for example, no `valid` while a blocking issue is open). After a confirmed screen fail, code fixes the label at `not_valid` and the chair only explains it. See [docs/speaking-model.md](docs/speaking-model.md).
 
 The caps live in an optional `phases:` section of `pack.yaml`. Code has defaults and hard ceilings. An invalid section returns `422`.
 
@@ -136,7 +137,7 @@ phases:
   max_turns_per_agent: 15  # per agent per phase (the chair is exempt), default 15, ceiling 30
   max_request_depth: 2     # questions to the chair: 1 = no nested question; default 2, ceiling 3
   intake:  { max_turns: 2 }                     # ceiling 10
-  screen:  { max_turns: 8, parallel: false }    # ceiling 20; parallel runs the checks concurrently
+  screen:  { max_turns: 8, parallel: true }     # ceiling 20; false runs the checks one by one
   debate:  { max_rounds: 3, max_turns: 150 }    # passes ceiling 5, turns ceiling 250
   verdict: { max_turns: 12 }                    # ceiling 20
   plan:    { max_revisions: 1, max_turns: 100 } # revisions ceiling 2, turns ceiling 200

@@ -41,7 +41,7 @@ Then read the code in the same order the pages follow:
 | **expert** | Any other agent. Experts are tagged into the `screen`, `debate` and `plan` phases, speak in the creator's order, and know only the chair. |
 | **phase / step** | A phase (`intake`, `screen`, `debate`, `verdict`, `plan`) is a fixed pattern of steps (`open`, `openings`, `rounds`, `moderate`, `decide`, ...). |
 | **pass** | One round over the debate's experts in order; `debate.max_rounds` caps the number of passes. |
-| **turn** | One agent, one step, one structured reply. Turns are numbered `t001`, `t002`, ... across the run. No two turns run at once (except screen checks with `screen.parallel`). |
+| **turn** | One agent, one step, one structured reply. Turns are numbered `t001`, `t002`, ... across the run. No two turns run at once, except the screen checks and the answers to the chair's final question, which are independent. |
 | **pool** | One agent's conversation for the whole run: system prompt, first message (all documents, rules, idea, brief), then one (turn input, applied reply) pair per turn. It only grows, so the prompt cache stays valid. |
 | **inbox** | What an agent is told between two of its turns (chair notes, answers, other agents' turns for the chair and critic); delivered with its next turn. |
 | **opening / moderation** | The chair's turn that starts a phase (one note per member), and its turn after every expert or critic turn (notes, issue assignments, a route for a question, and `next`: continue, call the critic, skip an expert, end the phase). |
@@ -52,5 +52,6 @@ Then read the code in the same order the pages follow:
 | **issue** | A problem an agent raised (`I1`, `I2`, ...), `blocking` or `minor`, with status `open`, `answered`, `resolved` or `data_gap`, and the phase it was opened in. |
 | **decision** | The chair's verdict: label, reasons, conditions, open questions and every debate expert's position with the issues and numbers it relies on. There are no votes. |
 | **cap** | A turn limit per phase (all turns, the chair's included) or per agent per phase (the chair is exempt), from `pack.yaml` `phases:` within hard ceilings. |
+| **adjusted** | A slip in a reply whose intent is clear (an expert resolving an issue it did not open, the critic aiming an issue at the chair, the chair calling the critic when it cannot be called), fixed by code instead of retried; listed in `TurnRecord.adjusted`. |
 | **event** | A note in `state.events` for something skipped (a capped or failed turn, an unanswered question, a phase stopped by its cap). |
 | **run dir** | `outputs/<...>/<run_id>/` with `roster.json`, `verdict.json`, `plan.json` (when there is a plan) and `state.json` (written once, at the end). |

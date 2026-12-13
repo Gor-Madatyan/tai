@@ -1,6 +1,6 @@
 # The speaking model: sequential and led by the chair
 
-Status: **built** (13.12.2026), offline tests only; not yet run against real models (see [handoff.md](handoff.md)). This page holds the design and the reasons for it, from the decisions in the handoff. [run-lifecycle.md](run-lifecycle.md) and [turn-layer.md](turn-layer.md) describe the code that implements it. Where the build differs from the first draft of this page, the page has been updated, and the section [Changed while building](#changed-while-building) lists the changes.
+Status: **built** (13.12.2026); first smoke runs done, and the fixes they led to are listed at the end of [Changed while building](#changed-while-building) (see [handoff.md](handoff.md)). This page holds the design and the reasons for it, from the decisions in the handoff. [run-lifecycle.md](run-lifecycle.md) and [turn-layer.md](turn-layer.md) describe the code that implements it. Where the build differs from the first draft of this page, the page has been updated, and the section [Changed while building](#changed-while-building) lists the changes.
 
 Decisions 1–24 and defaults D1–D5 are in the handoff. The defaults D6–D18 below were filled in while writing this page; they are listed together under [Defaults added by this page](#defaults-added-by-this-page) so the user can object to any of them.
 
@@ -78,7 +78,7 @@ Code fills `Issues the chair cited` and `Numbers the chair cited` from the ids i
 ```
 intake:  chair normalize
 screen:  chair open
-         -> screeners in creator order (concurrently if screen.parallel)
+         -> screeners' checks, concurrently (screen.parallel, the default) or in creator order
          -> critic review (always): confirm or reject each fail; may open issues on passes for the debate
          -> confirmed fail: verdict, D1 path
 
@@ -98,7 +98,7 @@ debate:  chair open
 verdict: D1 path:  chair explain (the label is forced to not_valid by code)
          else:     critic final opinion
                    -> chair final question (optional)
-                   -> debate experts answer it, in debate order
+                   -> debate experts answer it, at the same time (independent answers)
                    -> chair decide
 
 plan:    (skipped when the label is not_valid)
@@ -113,7 +113,7 @@ plan:    (skipped when the label is not_valid)
 
 Notes on the flow:
 
-- **No moderation in screen (D12).** The screen is a cheap gate: screeners speak in order (or at once with `screen.parallel: true`), and then the critic reviews. The critic now always runs at the end of the screen, because decision 11 says code calls it at the end of every phase. It confirms or rejects every fail, and it may open issues on passes, which carry into the debate.
+- **No moderation in screen (D12).** The screen is a cheap gate: screeners check at once (`screen.parallel`, on by default since the first smoke runs; `false` runs them in order), and then the critic reviews. The critic now always runs at the end of the screen, because decision 11 says code calls it at the end of every phase. It confirms or rejects every fail, and it may open issues on passes, which carry into the debate.
 - **The critic's final opinion is its end-of-debate call (D7).** The debate ends and the verdict phase begins with the critic's final opinion. One critic turn does both jobs: it updates issue statuses and recommends a label. Two critic turns in a row would repeat each other.
 - **`end_phase`** is accepted only when no blocking issue has status `open`. In the debate it is also rejected until every debater who was not skipped has spoken at least once (D17). A reached cap ends the phase whatever the chair says.
 - **`next` is applied only when no question is pending.** During a question chain, a `next` other than `continue` is ignored and logged.
@@ -188,7 +188,7 @@ Checks (code rejects the reply and the chair retries):
 |---|---|---|
 | `critic_final` | critic | `final_opinion: {label, reasons: [{text, issue_ids, number_ids}]}` |
 | `final_question` | chair | `final_question: {question: str \| null}`; null skips the next step |
-| `final_answer` | each debate expert, in debate order | `final_answer: {text, leaning}` |
+| `final_answer` | each debate expert, at the same time | `final_answer: {text, leaning}` |
 | `decide` | chair | `decision`: see below |
 | `explain` (D1 path only) | chair | `explanation`, as today. The label is already `not_valid` |
 
@@ -220,7 +220,7 @@ Checks (D13):
 | `max_request_depth` | 2 (3) | 2 (3) |
 | `intake.max_turns` | 2 (80) | 2 (10) |
 | `screen.max_turns` | 8 (80) | 8 (20) |
-| `screen.parallel` | n/a | false |
+| `screen.parallel` | n/a | true |
 | `debate.max_rounds` (passes) | 3 (5) | 3 (5) |
 | `debate.max_turns` | 50 (80) | 150 (250) |
 | `verdict.max_turns` | 2 (80) | 12 (20) (D18) |
@@ -268,6 +268,13 @@ These details were settled in code and differ from, or add to, the first draft o
 - `max_request_depth` now has a minimum of 1 (top-level questions are always allowed).
 - A pool is stored without its system prompt as well as without its first message.
 - A rejected `end_phase` is sent back to the chair with the reason. During a question chain `next` is not checked at all, because it is ignored.
+
+After the first smoke runs (13.12), to cut wall time and retries:
+
+- The debaters answer the chair's final question **at the same time**, and the screen checks run concurrently by default. Both are independent turns (no agent sees the others' answers), so decision 1 (no agent speaks in parallel) is relaxed only where it changes nothing an agent sees.
+- Code fixes slips whose intent is clear instead of rejecting them (`normalize_message`, see [turn-layer.md](turn-layer.md#checking-a-reply)): an expert's `resolved` on an issue it did not open becomes `answered`; the critic's issue aimed at the chair is left unassigned; the chair's `call_critic` when the critic cannot be called becomes `continue`. An update that keeps an issue's status is applied as a note.
+- In the critic's schema `against_agent` is an enum of the roster's experts and the critic. The roster is fixed for a run, so the schema stays the same between turns. The chair's `next` keeps all four actions in its schema: the allowed set changes every turn, and a changing `response_format` may break the prompt cache.
+- Each model call has a 180 s deadline; a broken (non-JSON) reply is asked again from the clean messages; the token floors went up to 4000, 8000 and 12000.
 
 ## Defaults added by this page
 

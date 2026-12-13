@@ -73,7 +73,8 @@ idea text ──► RunState(idea) ──► run_idea(provider, pack, state, run
         intake ─► screen ─┬─► debate ─► verdict ─┬─► plan ─► done
                           └──(confirmed fail)──► verdict └─(not_valid)─► done
                                      │
-                one turn at a time, in the creator's order; the chair opens each phase
+                one turn at a time (except independent screen checks and final answers),
+                in the creator's order; the chair opens each phase
                 and moderates after every expert or critic turn; questions go to the
                 chair and are routed (decision model, else the chair)
                                      │
@@ -94,8 +95,8 @@ There are two ways to drive it, and both use the same code path:
 | Decided by code (deterministic) | Decided by an LLM |
 |---------------------------------|-------------------|
 | Phase order and transitions (`next_phase`) | Team design: ids beyond the required ones, models, prompts, budgets, phase tags (creator) |
-| One turn at a time; the creator's order applied; moderation after every expert or critic turn | Content of every reply; the speaking order (creator) |
-| Caps, retries and when a turn counts as failed; a failed chair turn fails the run | Whether a screen check fails, and whether the critic confirms it |
+| One turn at a time (screen checks and final answers concurrently); the creator's order applied; moderation after every expert or critic turn | Content of every reply; the speaking order (creator) |
+| Caps, retries, the 180 s call deadline and when a turn counts as failed; slips with a clear intent fixed instead of retried; a failed chair turn fails the run | Whether a screen check fails, and whether the critic confirms it |
 | Ledger ids, issue ids and question ids; issues and numbers inserted word for word into notes | What the chair tells each agent; which issues get opened, answered, resolved or marked as data gaps |
 | Checks on every chair choice: members only, no agent ids to experts, `end_phase` only with no open blocking issue | Whom the chair skips, when it calls the critic, when it ends a phase |
 | Question routing above the threshold (decision model), and the allowed targets | Question routing below it (chair) |
@@ -110,6 +111,7 @@ Rosters are not reproducible: the creator runs at temperature 0.2 with a seed, b
 | Setting | Where | Read by |
 |---------|-------|---------|
 | `OPENROUTER_API_KEY`, `OPENROUTER_TIMEOUT` | env | [inference/openrouter.py](../src/tai/inference/openrouter.py) |
+| `TAI_TURN_TIMEOUT` | env (default 180 s per model call in a turn) | [run/turn.py](../src/tai/run/turn.py) |
 | `TAI_INFERENCE_PROVIDER` | env (default `openrouter`) | [inference/factory.py](../src/tai/inference/factory.py) |
 | `AGENT_CREATOR_MODEL` | env (required) | [bootstrap/config.py](../src/tai/bootstrap/config.py) |
 | `AGENT_MODEL_PROFILE` / `AGENT_MODEL_CATALOG` | env, choosing `config/model_catalog[.<profile>].yaml` | same |
@@ -122,7 +124,7 @@ Rosters are not reproducible: the creator runs at temperature 0.2 with a seed, b
 
 [inference/openrouter.py](../src/tai/inference/openrouter.py) is the only network code.
 
-- **Non-streaming `POST /chat/completions`.** The read timeout defaults to 600 s and the connect timeout to 10 s. Decision models use `POST /api/alpha/decisions` (one `choice` question; the answer carries `probabilities` and `confidence`).
+- **Non-streaming `POST /chat/completions`.** The read timeout defaults to 600 s and the connect timeout to 10 s. A request may also carry a hard deadline for the whole call (`ChatRequest.timeout`); run turns set it to 180 s, because OpenRouter can keep a connection open for minutes while an upstream stalls and then return a 504 inside a `200`. Decision models use `POST /api/alpha/decisions` (one `choice` question; the answer carries `probabilities` and `confidence`).
 - **HTTP retries.** Up to 3 retries with exponential backoff (2, 4, 8 s, capped at 30 s) on 408, 429, 5xx and transport errors. A 401 or 403 raises `InferenceAuthError` and is never retried.
 - **Structured output.** A strict JSON schema is sent as `response_format`, together with `provider.require_parameters: true`, so OpenRouter routes only to upstreams that honour the schema.
 - **Optional parameters.** `temperature`, `seed` and `reasoning` are dropped for a model whose `supported_parameters` (fetched once from `GET /models`) does not list them. Otherwise `require_parameters` would leave the request with no endpoint at all.

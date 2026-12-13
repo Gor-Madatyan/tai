@@ -5,8 +5,11 @@
     -> apply to the state -> append (turn input, applied reply) to the agent's pool
 
 A reply that is cut off (`finish_reason == "length"`) is retried fresh with double the token
-budget (up to the roster ceiling); an empty one is retried fresh. A reply that is not valid JSON
-or fails a check is sent back with the problems. Retries run on a temporary copy of the pool:
+budget (up to the roster ceiling). An empty reply, a reply that is not valid JSON (a broken
+completion: the schema is enforced, so a model that understood the task returns JSON) and a call
+that gets no reply within REQUEST_TIMEOUT are retried fresh. A reply that fails a check is sent
+back with the problems. Before the checks, `state.normalize_message` fixes slips whose intent is
+clear (they are listed in `TurnRecord.adjusted`) instead of spending a retry on them. Retries run on a temporary copy of the pool:
 only the accepted reply ever enters it, so the pool only grows and its prefix never changes.
 After MAX_ATTEMPTS the turn is recorded as failed and TurnFailed is raised. Every turn, failed or
 not, counts against the caps. The state is not saved here; the orchestrator saves it at the end.
@@ -14,15 +17,16 @@ not, counts against the caps. The state is not saved here; the orchestrator save
 
 import json
 import logging
+import os
 
 from pydantic import ValidationError
 
 from tai.bootstrap.pack import Pack
-from tai.bootstrap.roster import MAX_MAX_TOKENS
+from tai.bootstrap.roster import MAX_MAX_TOKENS, MAX_TOKENS_FLOOR_BY_EFFORT
 from tai.inference import ChatRequest, InferenceAuthError, InferenceError, InferenceProvider, JsonSchema, Message
-from tai.orchestrator.phases import PhaseId
+from tai.orchestrator.phases import CHAIR_ID, PhaseId
 from tai.run.context import chat_messages, deliver, reply_text, turn_message
-from tai.run.schema import ANSWER_STEP, message_model, step_spec, strict_json_schema
+from tai.run.schema import ANSWER_STEP, message_model, step_spec, strict_json_schema, with_issue_targets
 from tai.run.state import Pool, PoolMessage, Question, RunState, TurnRecord, TurnRules, Usage, now
 
 log = logging.getLogger(__name__)
@@ -30,6 +34,22 @@ log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
 TEMPERATURE = 0.3
 REJECTED_KEEP_CHARS = 20_000
+# Wall-clock limit per model call, in seconds (TAI_TURN_TIMEOUT overrides it). The longest healthy
+# turn so far took 35 s; a call that has not answered after 3 minutes is stuck upstream.
+REQUEST_TIMEOUT = 180.0
+
+
+def request_timeout() -> float:
+    raw = os.environ.get("TAI_TURN_TIMEOUT", "").strip()
+    if not raw:
+        return REQUEST_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"TAI_TURN_TIMEOUT must be seconds, got {raw!r}") from None
+    if value <= 0:
+        raise ValueError(f"TAI_TURN_TIMEOUT must be positive, got {raw!r}")
+    return value
 
 
 class TurnFailed(Exception):
@@ -67,8 +87,11 @@ async def run_turn(
     state.check_caps(phase, agent_id, pack.phases)
 
     model_cls = message_model(spec, ask=ask)
-    schema = JsonSchema(name=f"turn_{spec.step}", schema=strict_json_schema(model_cls))
     roster_ids = {a.id for a in pack.roster.agents}
+    raw_schema = strict_json_schema(model_cls)
+    if spec.role == "critic":
+        raw_schema = with_issue_targets(raw_schema, sorted(roster_ids - {CHAIR_ID}))
+    schema = JsonSchema(name=f"turn_{spec.step}", schema=raw_schema)
     record = TurnRecord(
         n=state.start_turn(), phase=phase, step=step, agent=agent_id, model=agent.model,
         status="failed", attempts=0, question_id=question.id if question else None, started=now(), finished=now(),
@@ -84,7 +107,9 @@ async def run_turn(
     messages = base
 
     chat = provider.chat_model(agent.model)
-    budget = agent.max_tokens
+    # The floor applies here too, so rosters saved before a floor was raised still get it.
+    budget = max(agent.max_tokens, MAX_TOKENS_FLOOR_BY_EFFORT[agent.reasoning_effort])
+    timeout = request_timeout()
     for attempt in range(1, MAX_ATTEMPTS + 1):
         record.attempts = attempt
         req = ChatRequest(
@@ -95,6 +120,7 @@ async def run_turn(
             json_schema=schema,
             session_id=f"{state.run_id}:{agent_id}",
             prompt_cache=True,
+            timeout=timeout,
         )
         try:
             resp = await chat.complete(req)
@@ -123,9 +149,22 @@ async def run_turn(
             budget = min(budget * 2, MAX_MAX_TOKENS)  # the agent's budget was too small for this turn
             messages = base
             continue
-        problems = _check(resp.content, model_cls, state, agent_id, roster_ids, rules)
+        try:
+            data = json.loads(resp.content)
+        except json.JSONDecodeError as e:
+            # A broken completion (often a stalled upstream that gave up mid-reply). Sending it back
+            # with "fix this" only makes the prompt longer: ask again from the clean messages.
+            record.errors.append(f"attempt {attempt}: broken reply, not valid JSON (finish_reason={resp.finish_reason}): {e}")
+            record.rejected.append(resp.content[:REJECTED_KEEP_CHARS])
+            log.warning("t%03d %s attempt %d: broken reply (finish_reason=%s): %s", record.n, agent_id, attempt, resp.finish_reason, e)
+            messages = base
+            continue
+        msg, adjusted, problems = _check(data, model_cls, state, agent_id, roster_ids, rules)
         if not problems:
-            msg = model_cls.model_validate_json(resp.content).model_dump(mode="json")
+            assert msg is not None
+            record.adjusted = adjusted
+            for note in adjusted:
+                log.info("t%03d %s: adjusted: %s", record.n, agent_id, note)
             record.message = state.apply_turn(record, msg)
             record.status = "ok"
             pool.messages += [PoolMessage(role="user", content=text), PoolMessage(role="assistant", content=reply_text(record.message))]
@@ -151,13 +190,13 @@ async def run_turn(
     return record
 
 
-def _check(content: str, model_cls, state: RunState, agent_id: str, roster_ids: set[str], rules: TurnRules) -> list[str]:
-    try:
-        data = json.loads(content)
-    except json.JSONDecodeError as e:
-        return [f"the reply is not valid JSON: {e}"]
+def _check(
+    data: object, model_cls, state: RunState, agent_id: str, roster_ids: set[str], rules: TurnRules
+) -> tuple[dict | None, list[str], list[str]]:
+    """(the normalized reply, what normalizing changed, problems). Problems empty = accept."""
     try:
         msg = model_cls.model_validate(data).model_dump(mode="json")
     except ValidationError as e:
-        return [f"{'.'.join(map(str, err['loc']))}: {err['msg']}" for err in e.errors()]
-    return state.check_message(msg, agent_id, roster_ids, rules)
+        return None, [], [f"{'.'.join(map(str, err['loc']))}: {err['msg']}" for err in e.errors()]
+    adjusted = state.normalize_message(msg, agent_id, roster_ids, rules)
+    return msg, adjusted, state.check_message(msg, agent_id, roster_ids, rules)

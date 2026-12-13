@@ -16,8 +16,10 @@ REASONING_EFFORTS = ("low", "medium", "high")
 MIN_MAX_TOKENS = 256
 MAX_MAX_TOKENS = 32_000
 # Reasoning tokens usually count toward max_tokens, so a high-effort agent with a small budget can
-# spend it all thinking and return a cut-off answer. Code raises any lower value to this floor.
-MAX_TOKENS_FLOOR_BY_EFFORT = {"low": 1_000, "medium": 2_000, "high": 4_000}
+# spend it all thinking and return a cut-off answer. Code raises any lower value to this floor, at
+# bootstrap and again at every turn (so older rosters get it too). The run envelope is large: expert
+# turns of 4-8K completion tokens are normal, and a cut-off reply costs a whole retry.
+MAX_TOKENS_FLOOR_BY_EFFORT = {"low": 4_000, "medium": 8_000, "high": 12_000}
 
 # Built into every team, whatever the pack says. A pack may list `chair` or `critic` itself to
 # reword the description; it cannot remove them. Their phases are fixed in code (orchestrator.phases).
