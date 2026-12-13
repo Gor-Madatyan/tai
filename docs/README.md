@@ -63,3 +63,5 @@ Then read the code in the same order the pages follow:
 | **adjusted** | A slip in a reply whose intent is clear (an expert resolving an issue it did not open, the critic aiming an issue at the chair, the chair calling the critic when it cannot be called, a blocking record issue, a fact sourced to `input` or to a file without its `data/` prefix), fixed by code instead of retried; listed in `TurnRecord.adjusted`. |
 | **event** | A note in `state.events` for something skipped (a capped or failed turn, an unanswered question, a phase stopped by its cap). |
 | **run dir** | Where a run writes `verdict.json`, `plan.json` (when there is a plan), `agent_log.jsonl` and `brief.md`. A dev run: `outputs/dev/<run_id>/`, with `roster.json` and `state.json` (written once, at the end) next to them. A deliverable run: `outputs/<input_id>/`, with those two in its gitignored `trace/`. |
+
+_Appended 13.12 (session close): code is now at `db6c915`, which adds the typed-plan smoke-run fixes (`65c174b`) and the money estimates on a general-knowledge basis to the state described above; see [handoff.md](handoff.md#session-close-1312-what-is-done-what-is-left)._

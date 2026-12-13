@@ -469,3 +469,43 @@ curl -X POST localhost:8000/runs -H 'content-type: application/json' -d '{"idea"
 - **Rosters go stale.** A roster keeps whatever its creator wrote at bootstrap. Code now refuses a roster made for another `ROSTER_CONTRACT`, and rejects role prompts that name verdict labels; bump `ROSTER_CONTRACT` in [roster.py](../src/tai/bootstrap/roster.py) whenever a process change makes older prompts wrong. Paraphrased process rules can still slip through, so read a new roster's prompts once.
 - **Data rules.** `data/` is confidential and gitignored. It may be sent to the LLM API only. Never contact the companies or suppliers named in it.
 - **LLM gateway.** All LLM calls go through OpenRouter, including the routing model. Do not use the Anthropic SDK.
+
+## Session close (13.12): what is done, what is left
+
+Appended at the end of the 13.12 session; the sections above are unchanged. Last code commit: `db6c915` on `speaking-model`; `uv run pytest` gives 42 passing tests.
+
+**Done on 13.12:**
+- The speaking model is rebuilt (sequential, chair-led); smoke runs on the free profile work end to end.
+- The output format follows the brief (four files, its fields). Code sets the label from the issue list, and the wording checks run on every output text.
+- P0 fixes from the [determinism review](harness-determinism.md):
+  - the screen result is derived from the checks;
+  - plan-phase status changes to settled issues become notes;
+  - chair data-gap rules;
+  - a planner with no section fails the run;
+  - the label is cross-checked at the end of the run.
+- Typed plan fields (A, C, D). There is one word-cap rule per output text, typed claims, and competitor prices as facts or a stated gap. Retries fell from 20 to 4.
+- `brief.md` is one page (at most 500 words). It now names the blocking issues the plan left open and marks general-knowledge estimates.
+- Roster contract (B). Rosters carry `ROSTER_CONTRACT`, older ones are refused, and a role prompt that names a verdict label is rejected. The current value is `2026-12-13.money-estimates`, and the current roster is `outputs/dev/money-1312/roster.json`.
+- Labelled assumptions (E) and money estimates on a general-knowledge basis (user decision). All four plans now have price, cost, CAPEX and payback, and the paybacks recompute from their inputs.
+- Fixes made after the smoke runs:
+  - after a screen fail, only the confirmed fail's evidence rules the idea out;
+  - the critic is told what a null competitor-price `gap` means;
+  - the brief footer names `plan.json` only when a plan exists;
+  - the `value` field and its rejection message say that a quality is not a number.
+
+**Left to do, in order:**
+1. **Decisions for the user.**
+   - Is `price_per_unit` a producer (ex-works) or a retail price? The suggestion is producer.
+   - Should a plan-phase blocker, such as A's CAPEX estimate of 650 000 USD against its limit of 130 000 USD, affect the label? The suggestion is no; the brief shows it.
+   - Repeatability with a seed (to-do 3).
+   - The CLAUDE.md wording (to-do 9).
+2. **Public-field validation:** no record ids in the critic's opinion or in issue details (to-do 1).
+3. **One more smoke run.** It confirms the null-value hint and the price decision, and measures retries (target 0–1 per run; the last run gave 0–2). Then decide on dropping the turn-level retry (to-do 1). This needs the user's approval.
+4. **README: how to add a new agent** (to-do 5). The brief requires it.
+5. **Deliverable runs** of A, B, C and P01–P09 with `--deliver`, on a profile the user chooses (to-do 8). This needs approval.
+6. **Merge** `speaking-model` into `main` (to-do 10).
+7. **Optional, if time allows:**
+   - code computes and checks numbers (to-do 4);
+   - the dev-profile cache check (to-do 6, paid);
+   - tuning (to-do 7);
+   - a print-layout check of `brief.md`.

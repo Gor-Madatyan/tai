@@ -238,3 +238,19 @@ For the older [optimization list](harness-optimization.md), implement measuremen
 5. **Approved paid comparison.** Use the same profile and roster for each compatible variant. Record roster changes as confounders. Report total spend across all starts divided by complete, quality-passing runs, completion rate, median and worst elapsed time, tokens by phase and cache behavior. Require lower cost per usable run with no loss of coverage or evidence quality before claiming savings. If no runs pass, the variant fails.
 
 **First implementation milestone.** Add the offline report, counterexamples and request counters. Then fix plan fields, state isolation and publication before activating single submission. If a check fails, keep the candidate out of delivery and fix the responsible rule. Keep retries disabled.
+
+## Status at session close (13.12, appended)
+
+- **Done:**
+  - the P0 fixes;
+  - typed plan fields (A, C, D);
+  - the roster contract (B);
+  - labelled assumptions (E), extended to money estimates on a general-knowledge basis;
+  - the one-page brief;
+  - the stricter screen-fail reason effect (the "first screen fix is incomplete" finding above).
+- **Retries per run** in the last two smoke runs: 0–2 (4 and 5 in all, against 20 before).
+- **Not done:**
+  - public-field validation (no record ids in the critic's opinion or in issue details);
+  - dropping the turn-level retry, which waits until a run shows 0–1 retries.
+
+See [handoff.md](handoff.md#session-close-1312-what-is-done-what-is-left).
