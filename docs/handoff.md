@@ -2,7 +2,7 @@
 
 Status as of 13.12.2026. Deadline 16.12; we aim for 15.12.
 
-This handoff replaces the previous one (in git history: `0ff5c39:docs/handoff.md`). It is written for whoever works on the system next. **The new speaking model is built** on branch `speaking-model` and passes the offline tests. The **first smoke runs** (sample C, P02, P01, with the user's approval) worked end to end; they showed long wall times, stalled calls and avoidable retries, which were fixed the same day (see [First smoke runs](#first-smoke-runs-1312)). The fixes have not been run against a real model yet.
+This handoff replaces the previous one (in git history: `0ff5c39:docs/handoff.md`). It is written for whoever works on the system next. **The new speaking model is built** on branch `speaking-model` and passes the offline tests. The **first smoke runs** (sample C, P02, P01, with the user's approval) worked end to end; they showed long wall times, stalled calls and avoidable retries, which were fixed the same day. A smoke rerun of P01, sample A and sample B after the fixes had no retries and no stalled calls, and P01 took 24% less time (see [First smoke runs](#first-smoke-runs-1312)). Next: the cache check on the dev profile, then the deliverable runs.
 
 Read [CLAUDE.md](../CLAUDE.md) for the hard rules, then [speaking-model.md](speaking-model.md) for the design, and [run-lifecycle.md](run-lifecycle.md) and [turn-layer.md](turn-layer.md) for the code.
 
@@ -14,7 +14,7 @@ Read [CLAUDE.md](../CLAUDE.md) for the hard rules, then [speaking-model.md](spea
 | Routing model | built: Perplexity Decider through OpenRouter's Decisions API; the chair routes below 0.6 or on failure | [run/router.py](../src/tai/run/router.py), [inference/openrouter.py](../src/tai/inference/openrouter.py) |
 | Offline tests | 20 tests, new model, all pass | [tests/test_orchestrator.py](../tests/test_orchestrator.py) |
 | Docs | updated to the new model; [current-state.md](current-state.md) is kept as the **old-model baseline** | [docs/](.) |
-| Runs with real models (new model) | 3 smoke runs done (sample C, P02, P01); sample A stopped mid-run; the fixes they led to are not yet run | `outputs/dev/20261213-14*` (gitignored) |
+| Runs with real models (new model) | smoke profile: sample C, P02, P01 (first runs), then P01, A, B after the fixes; dev profile not yet run | `outputs/dev/20261213-14*`, `-15*` (gitignored) |
 | Smoke acceptance of the old model (12 runs) | passed; measured in [current-state.md](current-state.md) | `outputs/dev/` (gitignored; old state format, `GET /runs/{id}` answers 409) |
 | Deliverable runs (`outputs/<run_id>/`) | not started; after the first runs of the new model | — |
 
@@ -183,11 +183,26 @@ What they showed:
 - **local number ids** that already carry the turn's prefix are not renamed again; a local id that copies an existing ledger id is rejected;
 - 5 new offline tests (20 in all).
 
+**Smoke rerun after the fixes (13.12),** same roster:
+
+| Idea | Verdict (method) | Turns (chair) | Wall time | Prompt tokens (cached) | Completion | Issues by status | Questions (routed by) | Retries | Slips fixed by code |
+|---|---|---|---|---|---|---|---|---|---|
+| P01 | conditional (chair) | 62 (32) | 644 s | 4.08M (2.92M, 72%) | 109K | 23 data_gap, 12 resolved, 4 open | 2 (decider 1, chair 1) | 0 | 1 |
+| sample A | conditional (chair) | 48 (25) | 565 s | 2.83M (2.02M, 71%) | 84K | 15 data_gap, 9 resolved | 2 (decider 2) | 0 | 0 |
+| sample B | conditional (chair) | 43 (23) | 528 s | 2.32M (1.72M, 74%) | 71K | 28 data_gap, 4 resolved | 4 (chair 4) | 0 | 0 |
+
+- **P01: 844 s → 644 s** (−24%), with 3 more turns: no retries (7 before), the verdict phase took 30 s (the final answers ran at the same time), and 72% of the prompt tokens were cached (61% before).
+- **No stalled call.** The longest turn in the three runs took 28 s. No turn failed and no event was logged.
+- **The chair's moderation is now the largest share of the time:** 145–183 s per run (about 30%).
+- **The old model was faster on wall time** (A 295 s, B 257 s) because its experts spoke at the same time; the new model makes about half as many calls (43–62 turns against 47–55, with much shorter debates) and has no open blocking issue at the end of any run.
+- **All three are `conditional`**, as in the old model; most missing data now ends as `data_gap` rather than as an open blocking issue. To-do 2 still applies.
+- In sample A the chair skipped `raw_material` for the rest of the debate.
+
 ## To do
 
-1. **Rerun after the fixes (needs the user's approval: API calls).**
-   - On the smoke profile with the saved roster (bootstrap again if it is lost): P01, sample A and sample B. Compare wall time, retries and `adjusted` with the table above. Expected: P01 about 9–10 minutes, and no call longer than 3 minutes.
-   - Then the dev profile (paid DeepSeek): check whether a step change (a new `response_format`) drops the cached tokens, per provider, and report it.
+1. **Cache check on the dev profile (needs the user's approval: paid API calls).**
+   - The smoke rerun after the fixes is done (table above).
+   - On the dev profile (paid DeepSeek): check whether a step change (a new `response_format`) drops the cached tokens, per provider, and report it.
    - Optional, if wall time is still too long: let code skip the chair's moderation after a turn that asked nothing, opened no blocking issue and changed no status. This changes the design (the chair would no longer see every turn as it happens), so it needs the user's decision.
 2. **What `conditional` means.** In the old model, 9 of 12 smoke runs were `conditional`, because agents marked missing data as blocking. The `decide` task now says that missing data alone is a data gap, not a condition. Check the spread in the first runs and tune the task text if needed.
 3. **Tune after the first runs.** Revisit the caps (D5), the router threshold, the moderation prompt (length of the extra text) and the cache TTL. Check that the chair's notes name no agents to experts: rejected attempts show up in `TurnRecord.errors`.
