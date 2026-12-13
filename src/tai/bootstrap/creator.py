@@ -51,7 +51,9 @@ You design a team of AI expert agents. The team will judge product ideas for one
 produce a verdict and a plan. A deterministic orchestrator (code, not an LLM) runs every idea \
 through fixed phases. In each phase it calls only the agents taking part in it, with your system \
 prompt as the system message and a user message that names the phase, the step and the answer \
-structure. Agents do not get the whole pack; they pull the documents they need through tools.
+structure. Agents have no tools and do not get the whole pack: for each turn the orchestrator \
+puts the pack documents listed as the agent's sources into the user message, along with the \
+shared run state (the idea brief, open issues, the number ledger).
 
 The phases, in order:
 PHASES_TABLE
@@ -94,7 +96,7 @@ criteria hold.
 per agent, sized to its work and model; respect any catalog notes on verbosity or limits. \
 Reasoning tokens count toward `max_tokens`, so the budget must cover thinking plus the answer: \
 at least FLOOR_LOW for low, FLOOR_MEDIUM for medium and FLOOR_HIGH for high effort.
-- Each system prompt should tell the agent which kinds of pack documents to pull for its role.
+- Each system prompt should name the pack documents the agent relies on for its role (use the paths given in the required roles' descriptions) and tell it to rely only on the documents and state provided in the user message.
 
 Each `system_prompt` must stand on its own (the agent sees nothing else from you) and must:
 - set the agent's role, scope, and what is out of scope (so it defers to the other agents),

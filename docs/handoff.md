@@ -123,14 +123,14 @@ uv run python scripts/push_pack.py domain_packs/bentonite --data data
 6. **Output writers:** `verdict.json` (the label from the tally, the chair's reasons, conditions, open questions and votes) and `plan.json`. Check that no number in them is bare before writing, and fail the run if one is.
 7. **Entry point:** an API route (for example `POST /runs` with a profile path or free text) and/or a CLI. A run must hold a reference to the pack it started with, as the comment in [app.py](../src/tai/api/app.py) says.
 
-### Open question: document access
+### Decided: document access
 
-The creator's prompt tells agents they "pull the documents they need through tools". But [inference/base.py](../src/tai/inference/base.py) has no tool support: `ChatRequest` has no `tools` field. Decide before building the turn runner:
+**Option (a), inject documents** (decided 13.12). Agents have no tools. For each turn, the turn runner puts the pack files that the agent's role description in pack.yaml names as sources into the user message, along with the relevant run state. `CREATOR_SYSTEM` in [creator.py](../src/tai/bootstrap/creator.py) already says this. Push the pack again so the prompts pick up the new wording.
 
-- **(a) Inject documents:** put the relevant pack files into the turn's user message, using the paths each expert's role description names in pack.yaml. This is simpler and fits the timeline.
-- **(b) Real tool calls:** add tool calling to the inference layer, with something like `list_files` and `read_file`. This is more work.
-
-If you choose (a), update the wording in `CREATOR_SYSTEM` and push the pack again.
+- The `Sources:` paths are free text in each role's `description`. The turn runner has to parse them, or add a structured `sources:` field to `required_roles` (better).
+- `unit_economics` has no `Sources:`. It works from the other experts' numbers in the ledger.
+- Chair and critic get the brief and the state, not raw documents. The chair may need the product profile at intake.
+- Watch the context size. The free smoke model may not fit all of `data/03_equipment/` or `data/04_market/`.
 
 ### Suggested order and acceptance
 
