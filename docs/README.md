@@ -2,7 +2,7 @@
 
 tai is a small engine that runs a team of LLM agents over one product idea and writes a verdict (`valid`, `conditional` or `not_valid`) and, unless the idea is `not_valid`, a build plan. The engine is generic. Domain knowledge lives in a *domain pack* ([domain_packs/bentonite/](../domain_packs/bentonite/)) plus the confidential data pack (`data/`, gitignored). Code runs the process as a fixed state machine. LLMs only fill in structured messages, and code checks those messages and folds them into a shared run state.
 
-These pages describe the system **as of commit `4db158a` (13.12.2026)**. They explain how the code works and why, and what the existing runs in `outputs/dev/` show about its behaviour. The API reference stays in the root [README](../README.md). Status, the decided next change (a sequential, chair-led speaking model, not yet implemented) and to-do items stay in [handoff.md](handoff.md).
+These pages describe the system **as of commit `4db158a` (13.12.2026)**. They explain how the code works and why, and what the existing runs in `outputs/dev/` show about its behaviour. The API reference stays in the root [README](../README.md). Status, the decided next change (a sequential, chair-led speaking model, not yet implemented; its design is in [speaking-model.md](speaking-model.md)) and to-do items stay in [handoff.md](handoff.md).
 
 ## Reading order
 
@@ -14,6 +14,7 @@ These pages describe the system **as of commit `4db158a` (13.12.2026)**. They ex
 | 4 | [turn-layer.md](turn-layer.md) | One turn in detail: the prompt an agent sees, the JSON schema it must fill, how a reply is checked, retried and applied, and the number ledger, issues and requests |
 | 5 | [current-state.md](current-state.md) | Measured behaviour from the 12 smoke runs: verdicts, turns, tokens, prompt growth, a prompt broken down by section, and quality observations |
 | 6 | [harness-optimization.md](harness-optimization.md) | Where the cost and quality levers are, ranked, each with evidence and the code to change. Also lists the known gaps between the docs, the config and the code |
+| 7 | [speaking-model.md](speaking-model.md) | The design of the next change, not built yet: sequential turns led by the chair, a message pool per agent, question routing, and the chair's verdict |
 
 Then read the code in the same order the pages follow:
 

@@ -13,7 +13,7 @@ Before you start, read [CLAUDE.md](../CLAUDE.md) for the hard rules and [run-lif
 | Phases, bootstrap, turn layer, orchestrator, output writers, API, CLI | done for the **current** model | [orchestrator/](../src/tai/orchestrator/), [bootstrap/](../src/tai/bootstrap/), [run/](../src/tai/run/), [api/](../src/tai/api/) |
 | Offline tests | 7 tests, current model | [tests/test_orchestrator.py](../tests/test_orchestrator.py) |
 | Smoke acceptance (12 runs, free model) | passed; measured in [current-state.md](current-state.md) | `outputs/dev/` (gitignored) |
-| **New speaking model (this handoff)** | **decided, not started** | — |
+| **New speaking model (this handoff)** | **designed** in [speaking-model.md](speaking-model.md) (step 1 done), waiting for the user's review; code not started | — |
 | Deliverable runs (`outputs/<run_id>/`) | not started; do them **after** the new model | — |
 
 How the current model decides who speaks: each phase is a fixed list of steps. In each step all tagged experts speak at once (concurrently), then the critic, then the chair. Agents can ask each other questions (`needs`), and these are answered in an extra wave after each step. The verdict label is computed by code from expert votes (`tally_votes`).
@@ -83,11 +83,13 @@ These are needed to build the design but were not settled explicitly. Apply them
 | D4 | `state.json` stores each pool **without** its document message (the documents are identified by `pack_id`). | Otherwise the documents are stored once per agent. |
 | D5 | New caps: `max_turns_per_agent` default 15 (ceiling 30); `debate.max_turns` 150 (ceiling 250); `plan.max_turns` 100 (ceiling 200); `debate.max_rounds` 3 passes (ceiling 5); request depth 2 (ceiling 3). | The chair's moderation turns now count too. Adjust after the first runs. |
 
+More defaults (D6–D18), added while writing the design page, are listed at the end of [speaking-model.md](speaking-model.md#defaults-added-by-this-page).
+
 ## What to build
 
 Work in this order. Run the offline tests after each step.
 
-### 1. Design page
+### 1. Design page (done, 13.12)
 
 Write `docs/speaking-model.md` from the Decisions above: the per-phase sequence, what each pool contains, the chair's moderation turn, routing, and the verdict. Link it from [docs/README.md](README.md). Show it to the user before coding.
 
@@ -121,7 +123,7 @@ Write `docs/speaking-model.md` from the Decisions above: the per-phase sequence,
 - **Critic and chair pools** also get every other agent's applied turn, appended as a user message ("t012 from `market_pricing`: ...").
 - `build_user_message` is replaced by a builder for the **per-turn** message only. The documents, ledger dump and earlier-turns sections disappear from it. Also remove the `### Agents` list for experts.
 - **Caching:**
-  - Pin one upstream provider per model on OpenRouter (provider order with fallbacks off; check the current OpenRouter docs), so the cache is not split across providers.
+  - ~~Pin one upstream provider per model~~ Checked 13.12: OpenRouter's docs say a manual `provider.order` turns sticky routing off. Send a `session_id` per pool instead, so OpenRouter keeps the conversation on one provider (D14 in [speaking-model.md](speaking-model.md#caching)).
   - Anthropic models (Haiku in the catalog) need explicit `cache_control` breakpoints. Put one on the document message.
   - Extend `Usage` in [inference/base.py](../src/tai/inference/base.py) and the OpenRouter parser with cached prompt tokens, so the effect can be measured.
   - Check whether a different `response_format` per step breaks the cache for each provider in the catalog. Report what you find.
@@ -190,6 +192,8 @@ plan:    chair open -> planners draft in order (with moderation turns)
 3. **If neither is there:** the chair's moderation turn always routes. Do not add another gateway without asking the user (CLAUDE.md).
 
 Record the result in this handoff.
+
+**Result (13.12):** the user confirmed that `perplexity/pplx-decider-v1.3:free` is on OpenRouter; `typesafe/jev-router` is also listed. The Decider is called through OpenRouter's Decisions API (`POST /api/alpha/decisions`, a `choice` question returns `probabilities` and `confidence`), so step 2 of this section applies. The design is in [speaking-model.md](speaking-model.md#the-decision-model).
 
 ### 8. Persistence and API
 
