@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from tai.bootstrap.config import BootstrapConfig
 from tai.bootstrap.creator import create_roster
-from tai.bootstrap.roster import AgentSpec, Roster, TeamHints, parse_team_hints
+from tai.bootstrap.roster import ROSTER_CONTRACT, AgentSpec, Roster, TeamHints, parse_team_hints
 from tai.inference import InferenceProvider
 from tai.orchestrator.phases import (
     BUILTIN_IDS,
@@ -94,7 +94,13 @@ def assemble_pack(
     name: str, files: dict[str, str], team: TeamHints, phases: PhaseSettings, roster: Roster
 ) -> Pack:
     """Build a Pack from an existing roster (e.g. one loaded from a file by a dev script).
-    The built-in agents' phases are reset from code, so an older roster file still runs."""
+    A roster made for another process contract is refused: its role prompts describe rules that
+    no longer hold. The built-in agents' phases are reset from code."""
+    if roster.contract != ROSTER_CONTRACT:
+        raise PackError(
+            f"the roster was made for contract {roster.contract or '(none)'!r}, but this code needs "
+            f"{ROSTER_CONTRACT!r}: bootstrap a new roster"
+        )
     missing = [b for b in BUILTIN_IDS if b not in {a.id for a in roster.agents}]
     if missing:
         raise PackError(f"roster has no {missing}")

@@ -16,7 +16,7 @@ from typing import Any, Callable
 import pytest
 
 from tai.bootstrap.pack import Pack
-from tai.bootstrap.roster import AgentSpec, Roster, TeamHints
+from tai.bootstrap.roster import ROSTER_CONTRACT, AgentSpec, Roster, TeamHints
 from tai.inference import (
     ChatModel,
     ChatRequest,
@@ -151,6 +151,7 @@ def agent(id: str, phases: list[PhaseId]) -> AgentSpec:
 
 
 ROSTER = Roster(
+    contract=ROSTER_CONTRACT,
     creator_model="fake",
     team_rationale="-",
     agents=[
@@ -612,6 +613,11 @@ def test_roster_order_and_context_are_validated():
     assert any("order.debate" in e for e in errors)
     assert any("'chair' uses small" in e for e in errors)
     agents[0]["model"] = "big"
+    # A role prompt that names a verdict label would go stale when the process changes.
+    agents[1]["system_prompt"] = "word " * 60 + "Recommend valid_with_changes when tests are missing."
+    assert any("names 'valid_with_changes'" in e for e in validate_roster(
+        {"team_rationale": "-", "agents": agents, "order": {"screen": ["xx"], "debate": ["yy", "xx"], "plan": ["xx"]}}, config, hints))
+    agents[1]["system_prompt"] = "word " * 60
     assert validate_roster({"team_rationale": "-", "agents": agents,
                             "order": {"screen": ["xx"], "debate": ["yy", "xx"], "plan": ["xx"]}}, config, hints) == []
 
@@ -1137,3 +1143,13 @@ def test_brief_fits_one_page_with_whole_entries():
     shown = [line for line in brief.splitlines() if line.startswith("- **Must be settled first.** ")]
     assert shown and all(line.endswith(long) for line in shown)  # whole findings, no figures for missing numbers
     assert f"- …and {12 - len(shown)} more in verdict.json." in brief and "missing (missing)" not in brief
+
+
+def test_a_roster_made_for_another_contract_is_refused():
+    from tai.bootstrap.pack import PackError, assemble_pack
+
+    pack = make_pack()
+    old = ROSTER.model_copy(update={"contract": ""})
+    with pytest.raises(PackError, match="bootstrap a new roster"):
+        assemble_pack("test", pack.files, pack.team, pack.phases, old)
+    assert assemble_pack("test", pack.files, pack.team, pack.phases, ROSTER).roster.contract == ROSTER_CONTRACT

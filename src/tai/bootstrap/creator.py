@@ -14,12 +14,14 @@ the chair's and the critic's models have a context window of at least 128K token
 
 import json
 import logging
+import re
 from typing import Any
 
 from pydantic import ValidationError
 
 from tai.bootstrap.config import BootstrapConfig
 from tai.bootstrap.roster import (
+    ROSTER_CONTRACT,
     MAX_MAX_TOKENS,
     MAX_TOKENS_FLOOR_BY_EFFORT,
     MIN_BUILTIN_CONTEXT_TOKENS,
@@ -82,9 +84,12 @@ regulation, unit economics). Avoid overlap. Leave no important area uncovered.
 - The team always includes the agent with id `chair` (listed under required agents). It adds \
 no facts of its own: it writes the structured brief at intake, moderates every phase as \
 described above, writes the verdict's reasons, changes and positions from the record (code sets \
-the label: valid, valid_with_changes or not_valid), and writes the plan summary (code assembles \
-the plan from the experts' plan fields). Its system prompt must say all of this, that it must \
-never name one expert to another, and that its texts are short plain findings without hedging.
+the label), and writes the plan summary (code assembles the plan from the experts' plan fields). \
+Its system prompt must say all of this, that it must never name one expert to another, and that \
+its texts are short plain findings without hedging.
+- System prompts describe the role, scope and expertise. Code gives the process rules in every \
+turn (the verdict labels, issue statuses, how to cite, wording limits), so no system prompt may \
+name a verdict label or restate those rules: they would go stale when the process changes.
 - The team always includes the agent with id `critic` (it is listed under required agents). \
 It does not judge the idea itself; it reviews every other agent's turns and finds weak \
 assumptions, missing data, unsourced or mislabelled numbers, contradictions between agents and \
@@ -220,6 +225,10 @@ def _user_message(config: BootstrapConfig, files: dict[str, str], hints: TeamHin
 """
 
 
+# Verdict labels in a role prompt go stale when the process changes; code supplies them per turn.
+_PROCESS_WORDS = re.compile(r"\b(?:valid_with_changes|not_valid|valid with changes|not valid|conditional(?:ly)?)\b", re.IGNORECASE)
+
+
 def validate_roster(data: Any, config: BootstrapConfig, hints: TeamHints) -> list[str]:
     """Return human-readable problems; empty means the roster is acceptable."""
     if not isinstance(data, dict) or not isinstance(data.get("agents"), list):
@@ -247,6 +256,11 @@ def validate_roster(data: Any, config: BootstrapConfig, hints: TeamHints) -> lis
             )
         if len(spec.system_prompt.split()) < 50:
             errors.append(f"agent {spec.id!r} has a system_prompt that is too short to stand on its own")
+        if m := _PROCESS_WORDS.search(spec.system_prompt):
+            errors.append(
+                f"agent {spec.id!r}: its system_prompt names {m.group(0)!r}. Code sets the verdict label and gives the "
+                "process rules in every turn; describe the role, scope and expertise only"
+            )
     used = [a.get("model") for a in agents if isinstance(a, dict)]
     for model_id, cap in config.catalog.max_agents_per_model.items():
         if used.count(model_id) > cap:
@@ -398,6 +412,7 @@ async def create_roster(
             errors = validate_roster(data, config, hints)
             if not errors:
                 return Roster(
+                    contract=ROSTER_CONTRACT,
                     creator_model=resp.model,
                     team_rationale=data["team_rationale"],
                     order={PhaseId(p): list(ids) for p, ids in data["order"].items()},

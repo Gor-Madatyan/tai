@@ -165,9 +165,16 @@ class AgentSpec(BaseModel):
     sources: list[str] = Field(default_factory=list)
 
 
+# The process contract a roster's prompts were written for. Bump it whenever a change to the
+# process (labels, statuses, number kinds, plan fields, what may be assumed) makes the role prompts
+# of older rosters wrong: assemble_pack refuses a roster made for another contract.
+ROSTER_CONTRACT = "2026-12-13.typed-plan"
+
+
 class Roster(BaseModel):
     """The expert team for one pack, designed by AGENT_CREATOR_MODEL at bootstrap."""
 
+    contract: str = ""  # ROSTER_CONTRACT when it was made; empty for rosters older than the field
     creator_model: str
     team_rationale: str
     agents: list[AgentSpec]

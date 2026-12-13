@@ -57,7 +57,7 @@ Directories are implied by the paths. Binary files are not supported.
 
 Before activation, `AGENT_CREATOR_MODEL` reads every pack file and designs the expert team. For each agent it picks an id, a name, a role, a model from the catalog, `max_tokens`, `reasoning_effort` (low, medium or high) and a self-contained system prompt. The request blocks until this is done, usually 30–90 s.
 
-Code checks the result: the agent count, unique snake_case ids, required roles present, models in the catalog, `max_tokens` at most 32000, prompts that are not too short, the speaking order, and at least 128K context for the chair's and the critic's models. If a check fails, the errors go back to the creator, up to 3 attempts. An empty or cut-off creator response (its output is capped at 32K tokens) is retried with a new seed. Because reasoning tokens count toward `max_tokens`, code raises any agent's `max_tokens` to a floor for its reasoning effort: 4000 for low, 8000 for medium, 12000 for high. If bootstrap still fails, the request returns `502` and the previous pack stays active. The roster is kept in memory with the pack, so every push runs bootstrap again.
+Code checks the result: the agent count, unique snake_case ids, required roles present, models in the catalog, `max_tokens` at most 32000, prompts that are not too short and name no verdict label, the speaking order, and at least 128K context for the chair's and the critic's models. If a check fails, the errors go back to the creator, up to 3 attempts. An empty or cut-off creator response (its output is capped at 32K tokens) is retried with a new seed. Because reasoning tokens count toward `max_tokens`, code raises any agent's `max_tokens` to a floor for its reasoning effort: 4000 for low, 8000 for medium, 12000 for high. If bootstrap still fails, the request returns `502` and the previous pack stays active. The roster is kept in memory with the pack, so every push runs bootstrap again.
 
 Every team has two built-in agents. Code adds them to `required_roles` even when the pack doesn't list them. A pack can list either one to reword its description, but cannot remove it. Both count toward `max_agents`.
 
@@ -193,7 +193,7 @@ uv run python scripts/run_turn.py domain_packs/bentonite --data data --roster ro
     --run outputs/dev/<run_id> --agent raw_material --phase screen --step checks
 ```
 
-`--idea` takes `sample:A|B|C`, a profile id (`P01`), `@file` or text. `--roster` reuses a saved roster so you don't bootstrap again; it is a dev convenience, and the server still keeps rosters in memory only.
+`--idea` takes `sample:A|B|C`, a profile id (`P01`), `@file` or text. `--roster` reuses a saved roster so you don't bootstrap again; it is a dev convenience, and the server still keeps rosters in memory only. A roster saved for an older process contract is refused ("bootstrap a new roster"); see [docs/bootstrap.md](docs/bootstrap.md).
 
 ### Tests
 

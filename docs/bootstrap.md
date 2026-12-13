@@ -68,7 +68,7 @@ Everything else (per-model notes, `work_types`, `escalation_to_strongest`, `rule
 `validate_roster` returns readable errors. These checks are done in code because the schema cannot express them:
 
 - the agent count is within `[min_agents, max_agents]`
-- each agent parses as an `AgentSpec`, has a snake_case id of 2–40 characters, a model from the catalog, `max_tokens` from 256 to 32 000, and a system prompt of at least 50 words
+- each agent parses as an `AgentSpec`, has a snake_case id of 2–40 characters, a model from the catalog, `max_tokens` from 256 to 32 000, and a system prompt of at least 50 words that names no verdict label (`valid_with_changes`, `not valid`, `conditional`, ...): code gives the labels and the process rules in every turn, and a prompt that restates them goes stale when the process changes
 - `max_agents_per_model` holds, ids are unique, and every required id is present
 - phase tags (pinned tags override the creator's): every expert has at least one phase, screen has 1–2 experts, debate at least 2, and plan at least 1
 - `order`: each phase's list holds exactly the experts tagged into it (after pinning), each once
@@ -86,7 +86,8 @@ The retry policy:
 ## 5. Code fixes after acceptance
 
 - `apply_token_floors` raises `max_tokens` to 4000, 8000 or 12000 for low, medium or high reasoning effort (the turn layer applies the same floor again at every turn, so older rosters get it too). Reasoning tokens count toward `max_tokens`, and a high-effort agent with a small budget returns cut-off JSON.
-- `assign_phases`: the chair gets every phase (it opens and moderates them) and the critic gets `[screen, debate, verdict, plan]` (from `BUILTIN_PHASES`). Pinned phases override the creator's tags. Remaining tags are deduplicated and sorted into phase order. `assemble_pack` resets the built-in phases the same way, so an older `roster.json` still runs; a roster without `order` falls back to roster order. `assemble_pack` also checks that every owner in `phases.plan.owners` is in the roster (else `PackError`), and adds the plan phase to an owner the creator did not tag into it: an owner of plan fields always plans.
+- `assign_phases`: the chair gets every phase (it opens and moderates them) and the critic gets `[screen, debate, verdict, plan]` (from `BUILTIN_PHASES`). Pinned phases override the creator's tags. Remaining tags are deduplicated and sorted into phase order. `assemble_pack` resets the built-in phases the same way; a roster without `order` falls back to roster order. `assemble_pack` also checks that every owner in `phases.plan.owners` is in the roster (else `PackError`), and adds the plan phase to an owner the creator did not tag into it: an owner of plan fields always plans.
+- **Contract version.** The roster records `contract = ROSTER_CONTRACT` ([roster.py](../src/tai/bootstrap/roster.py)), the version of the process its prompts were written for. `assemble_pack` refuses a roster made for another contract (including every roster older than the field, such as the 13.12 smoke roster) with "bootstrap a new roster". Bump `ROSTER_CONTRACT` whenever a process change makes older role prompts wrong.
 - `attach_sources`: each agent's `sources` (its primary files) become `shared_sources` plus its required role's own sources, resolved to concrete paths. Experts the creator invented (not required roles) and the critic get only the shared ones.
 
 ## Observed roster (smoke runs)
