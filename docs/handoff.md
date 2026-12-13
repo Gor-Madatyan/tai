@@ -194,7 +194,7 @@ What they showed:
 - **P01: 844 s → 644 s** (−24%), with 3 more turns: no retries (7 before), the verdict phase took 30 s (the final answers ran at the same time), and 72% of the prompt tokens were cached (61% before).
 - **No stalled call.** The longest turn in the three runs took 28 s. No turn failed and no event was logged.
 - **The chair's moderation is now the largest share of the time:** 145–183 s per run (about 30%).
-- **The old model was faster on wall time** (A 295 s, B 257 s) because its experts spoke at the same time; the new model makes about half as many calls (43–62 turns against 47–55, with much shorter debates) and has no open blocking issue at the end of any run.
+- **The old model was faster on wall time** (A 295 s, B 257 s) because its experts spoke at the same time. The new model makes a similar number of calls (43–62 turns against 47–55; about half of them are the chair's), opens fewer issues (24–39 against 35–41 for these ideas) and has no open blocking issue at the end of any run (10–14 before).
 - **All three are `conditional`**, as in the old model; most missing data now ends as `data_gap` rather than as an open blocking issue. To-do 2 still applies.
 - In sample A the chair skipped `raw_material` for the rest of the debate.
 
