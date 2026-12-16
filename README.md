@@ -34,7 +34,14 @@ curl -X POST localhost:8000/runs -H 'content-type: application/json' -d '{"promp
 
 The bentonite data pack lives in `data/`. It is confidential and gitignored, so never commit it. The inputs to be judged (`data/01_product_profiles/`, `data/05_sample_inputs.md`, `data/README.md`) never go into the environment.
 
-- CLI options, dev and deliverable runs: [docs/running.md](docs/running.md)
+Or in Docker (needs `.env`; `data/` is mounted read-only, runs land in `./outputs`):
+
+```bash
+docker compose up -d --build
+docker compose exec tai python scripts/push_environment.py --name bentonite
+```
+
+- CLI options, dev and deliverable runs, Docker: [docs/running.md](docs/running.md)
 - HTTP API: [docs/api.md](docs/api.md)
 - Web interface (push the environment, start runs, read the outputs in a browser): [docs/web.md](docs/web.md)
 
@@ -102,5 +109,7 @@ config/       model catalogs per profile, team guidance
 team_notes/   bentonite.md: optional team notes for the bentonite runs
 tests/        offline tests with a fake provider
 docs/         how it works, the handoff, the history
+Dockerfile    the server image (no data/, .env or outputs/ inside; see .dockerignore)
+compose.yaml  runs the image with .env, data/ (read-only) and outputs/ mounted
 outputs/      run outputs (outputs/<input_id>/, outputs/dev/); the whole folder is gitignored
 ```

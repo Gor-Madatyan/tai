@@ -67,6 +67,20 @@ Open http://localhost:8000/ (it redirects to `/ui/`) for the web interface, whic
 
 `push_environment.py` sends the given files or folders (relative paths, sent as given), or the bentonite environment when none is given. Dotfiles and non-text files in a folder are skipped. API: [api.md](api.md).
 
+## Docker
+
+```bash
+docker compose up -d --build                                              # server and web interface on http://localhost:8000/
+docker compose exec tai python scripts/push_environment.py --name bentonite
+docker compose exec tai python scripts/run_idea.py --idea sample:C        # the CLI, inside the container
+docker compose logs -f tai
+docker compose down
+```
+
+- [Dockerfile](../Dockerfile) builds the server with `uv sync --locked --no-dev` and copies `config/`, `web/`, `team_notes/` and `scripts/`. [.dockerignore](../.dockerignore) keeps `data/`, `.env` and `outputs/` out of the image, so the image holds nothing confidential.
+- [compose.yaml](../compose.yaml) reads `.env` (required), mounts `./data` read-only at `/app/data` and `./outputs` at `/app/outputs`, so runs land in the host's `outputs/` as without Docker. `TAI_PORT` changes the host port (default 8000). The container runs as uid 1000.
+- The environment is held in memory, so push it again after every restart of the container.
+
 ## `scripts/run_turn.py`: one turn by hand
 
 ```bash

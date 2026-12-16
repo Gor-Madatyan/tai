@@ -1,0 +1,16 @@
+# docker compose up --build   → server and web interface on http://localhost:8000/
+# Secrets come from .env; data/ is mounted read-only (never baked into the image);
+# runs are written to ./outputs on the host.
+services:
+  tai:
+    build: .
+    image: tai:latest
+    ports:
+      - "${TAI_PORT:-8000}:8000"
+    env_file:
+      - path: .env
+        required: true
+    volumes:
+      - ./outputs:/app/outputs
+      - ./data:/app/data:ro
+    restart: unless-stopped

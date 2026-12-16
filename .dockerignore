@@ -1,0 +1,16 @@
+# Never in the image: the confidential data pack, secrets, run outputs.
+data/
+.env
+.env.*
+outputs/
+
+.git/
+.venv/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+docs/
+tests/
+Dockerfile
+compose.yaml
