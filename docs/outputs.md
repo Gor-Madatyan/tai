@@ -120,13 +120,14 @@ A number object is `{id, label, value, unit, kind, source}` plus, by kind:
 
 ## Where the files go
 
-| Run | Four files | `state.json`, `roster.json` |
+| Run | Four files | `state.json`, `roster.json`, `input.json` (server runs) |
 |-----|-----------|-----------------------------|
 | dev (server, or CLI without `--deliver`) | `outputs/dev/<run_id>/` | the same directory |
 | deliverable (`scripts/run_idea.py --deliver`) | `outputs/<input_id>/`, e.g. `outputs/P01/` | `outputs/<input_id>/trace/`; the whole `outputs/` folder is gitignored, and `state.json` quotes the data |
 
 - `state.json` is written once, at the end of the run or when it fails (to `.tmp`, then `os.replace`).
 - `roster.json` is the team bootstrapped for this run, written by the CLI or `POST /runs` when bootstrap ends, before intake.
+- `input.json` is what `POST /runs` was given (prompt, team notes, attachments with their text, source, input id), written when the run starts, so `POST /runs/{run_id}/rerun` can start it again ([api.md](api.md)).
 - A deliverable run first deletes the four files of any earlier run in its directory.
 
 ## Input id

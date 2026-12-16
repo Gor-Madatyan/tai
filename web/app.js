@@ -369,7 +369,10 @@ async function refreshRun() {
   try {
     data = await api("GET", `/runs/${id}`);
   } catch (err) {
-    $("#tab-body").replaceChildren(h("div", { class: "error" }, err.message));
+    const interrupted = err.status === 404 && runsCache.find((r) => r.run_id === id)?.status === "interrupted";
+    $("#tab-body").replaceChildren(interrupted
+      ? h("div", { class: "warn" }, "This run was cut short (for example by a server restart) and left no state. ", resubmitButton(id))
+      : h("div", { class: "error" }, err.message));
     return;
   }
   if (location.hash !== `#/runs/${id}`) return;
@@ -386,7 +389,7 @@ function drawRun() {
   const d = runView.data;
   $("#run-title").textContent = `${d.input_id || "Run"} · ${(d.prompt || "").split("\n").find((l) => l.trim())?.replace(/^#+\s*/, "").slice(0, 80) || ""}`;
   $("#run-meta").replaceChildren(h("code", {}, d.run_id), ` · started ${fmtTime(d.created)} · source ${d.source}`);
-  $("#run-badges").replaceChildren(...[badge(d.status, d.status), verdictBadge(d.verdict, true)].filter(Boolean));
+  $("#run-badges").replaceChildren(...[badge(d.status, d.status), verdictBadge(d.verdict, true), d.status === "failed" && resubmitButton(d.run_id)].filter(Boolean));
 
   const at = PHASES.indexOf(d.status === "done" ? "end" : d.phase);
   $("#run-progress").replaceChildren(...PHASES.map((p, i) => h("div", {
@@ -406,6 +409,20 @@ function drawRun() {
   }, label)));
   const body = $("#tab-body");
   body.replaceChildren(TABS[runView.tab](d));
+}
+
+// Resubmit: start a new run on a failed or interrupted run's inputs (POST /runs/{id}/rerun), no form.
+function resubmitButton(id) {
+  const msg = h("span", { class: "error small" });
+  const btn = h("button", { type: "button", class: "primary", title: "Start a new run with the same prompt, team notes, context files and labels, against the reference documents loaded now",
+    onclick: async () => {
+      btn.disabled = true; msg.textContent = "";
+      try {
+        const r = await api("POST", `/runs/${id}/rerun`);
+        location.hash = `#/runs/${r.run_id}`;
+      } catch (err) { msg.textContent = err.message; btn.disabled = false; }
+    } }, "Resubmit");
+  return h("span", { class: "resubmit" }, btn, msg);
 }
 
 const TABS = {

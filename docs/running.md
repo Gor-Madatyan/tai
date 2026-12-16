@@ -79,12 +79,12 @@ The script runs one agent for one step, against a new run or an existing run dir
 
 ## Tests
 
-`uv run pytest` runs the offline tests in [tests/test_orchestrator.py](../tests/test_orchestrator.py) (73 at present). They use a scripted fake provider, which fills every schema with minimal values, and a fake decision model, so no API is called. They cover:
+`uv run pytest` runs the offline tests in [tests/test_orchestrator.py](../tests/test_orchestrator.py) and [tests/test_api_rerun.py](../tests/test_api_rerun.py) (75 at present). They use a scripted fake provider, which fills every schema with minimal values, and a fake decision model, so no API is called. They cover:
 
 - phase order, moderation, questions and routing, skipping, caps;
 - the verdict rule, merges, pools;
 - the roster checks, the wording and source checks;
 - the money chain and the four output files;
-- the environment and its leak check, `POST /runs` with its bootstrap, `GET /runs`, and the web interface being served.
+- the environment and its leak check, `POST /runs` with its bootstrap, `GET /runs`, resubmitting a run (`POST /runs/{run_id}/rerun`), and the web interface being served.
 
 Per-test scenario functions edit the reply for a given (phase, step, agent). This is the quickest way to see a whole run with no network.

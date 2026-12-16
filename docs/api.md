@@ -69,6 +69,15 @@ Errors:
 
 The run id is `YYYYmmdd-HHMMSS-<slug of source>`. A background task first bootstraps the team (30–90 s, see [bootstrap.md](bootstrap.md)), writes `roster.json`, then runs the phases ([run-lifecycle.md](run-lifecycle.md)). A run takes several minutes. A failed bootstrap sets `status` to `failed`, with `phase` `bootstrap` and `error` "bootstrap failed: …".
 
+## `POST /runs/{run_id}/rerun`
+
+Resubmits a `failed` or `interrupted` run: starts a new run on the same `prompt`, `team_notes`, `attachments`, `source` and `input_id`, read from the old run's `input.json`, against the environment active **now**. No body. It answers like `POST /runs` (same checks and errors), plus `rerun_of` (the old run id). The old run is left as it is.
+
+| Code | When |
+|------|------|
+| `404` | no such run |
+| `409` | the run is `running` or `done`, or it predates `input.json` and had attachments (their text was not kept; a run without attachments is rebuilt from its `state.json`) |
+
 ## `GET /runs`
 
 Lists every run in `TAI_RUNS_DIR` and every run in memory, newest first. Each entry has `run_id`, `status`, `phase` (`bootstrap` until the team exists), `verdict`, `input_id`, `source` and `created`. A run directory with no `state.json` and no run in memory was cut short, for example by a restart: its `status` is `interrupted` and the other fields are null. `GET /runs/{run_id}` answers `404` for such a run.
@@ -91,6 +100,6 @@ Returns:
 - A run in flight is registered in `app.state.live_runs`, and its task in `app.state.runs`. `GET` reads a running run from memory. Once `state.json` exists (it is written once, at the end), the run leaves the registry and `GET` reads it from disk, which also works after a restart.
 - Handlers are `async`, so they run on the event loop and never read a state in the middle of an update.
 - `run_id` is checked against a regex, so there is no path traversal.
-- Runs are written to `TAI_RUNS_DIR` (default `outputs/dev/`; `outputs/` is gitignored), with `roster.json` next to the outputs. See [outputs.md](outputs.md).
+- Runs are written to `TAI_RUNS_DIR` (default `outputs/dev/`; `outputs/` is gitignored), with `roster.json` and `input.json` next to the outputs. See [outputs.md](outputs.md).
 - `/` redirects to the web interface at `/ui/`, which serves the static files in `TAI_WEB_DIR` (default `web/`). Without that folder neither path exists.
 - There is no cancel endpoint and no limit on concurrent runs. The router comes from `TAI_ROUTER_MODEL`.

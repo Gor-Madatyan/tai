@@ -52,4 +52,5 @@
 | **adjusted** | A slip whose intent is clear, fixed by code instead of retried (`normalize_message`). Listed in `TurnRecord.adjusted`. |
 | **event** | A note in `state.events` for something skipped: a capped or failed turn, an unanswered question, a phase stopped by its cap. |
 | **input id** | The id the brief gives an input: `P01`, `IDEA-B`, `IDEA`. A deliverable run writes `outputs/<input_id>/`. |
-| **run dir** | Where a run writes its four files. Dev: `outputs/dev/<run_id>/`, with `roster.json` and `state.json`. Deliverable: `outputs/<input_id>/`, with those two in `trace/`; all of `outputs/` is gitignored. |
+| **run dir** | Where a run writes its four files. Dev: `outputs/dev/<run_id>/`, with `roster.json` and `state.json` (and `input.json` for a server run). Deliverable: `outputs/<input_id>/`, with those two in `trace/`; all of `outputs/` is gitignored. |
+| **resubmit** | `POST /runs/{run_id}/rerun`, or the web interface's Resubmit button: a new run on a failed or interrupted run's `input.json`, against the environment loaded now. |

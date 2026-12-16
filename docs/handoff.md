@@ -8,7 +8,7 @@ Status as of **16.12.2026**, deadline **16.12.2026**. This is the starting point
 
 ## Where we are
 
-**The engine works end to end and passes 73 offline tests (`uv run pytest`). No deliverable exists yet**: the four files per idea in `outputs/<input_id>/` are still to be generated and committed.
+**The engine works end to end and passes 75 offline tests (`uv run pytest`). No deliverable exists yet**: the four files per idea in `outputs/<input_id>/` are still to be generated and committed.
 
 - **Interface.** The environment is pushed once (`PUT /environment`). The manager's prompt, team notes and attachments come with each run (`POST /runs`). There is no team configuration file: the guided `pack.yaml` was removed on 16.12, and its content survives as optional notes in [team_notes/bentonite.md](../team_notes/bentonite.md).
 - **Team.** Every run bootstraps its own team. Code fixes only the size (4–7), the chair and the critic, and the areas of [config/team_guidance.md](../config/team_guidance.md) that must be covered. `ROSTER_CONTRACT` is `2026-12-15.sales-volume`.
@@ -20,6 +20,8 @@ Status as of **16.12.2026**, deadline **16.12.2026**. This is the starting point
 `main` holds everything up to and including the domain-pack removal, the docs clean-up and the web interface (the commit after `0e5c825`). The user asks before every commit, so ask before committing.
 
 ## Latest changes (16.12)
+
+- **Resubmit a failed run.** Every server run now writes `input.json` (its prompt, team notes, attachments with their text, source and input id) when it starts. New `POST /runs/{run_id}/rerun` starts a new run on those inputs for a `failed` or `interrupted` run (409 for a running or done one), against the environment loaded now, and returns `rerun_of`. The web interface shows a **Resubmit** button on a failed run and on an interrupted one, so the form need not be filled again. Runs from before this change resubmit only if they had no attachments. Covered by `tests/test_api_rerun.py` (stub bootstrap) and checked with a browser click against a stub server, not on a real run. See [api.md](api.md), [web.md](web.md).
 
 - **Web interface.** The server now serves a page at `/ui/` (`/` redirects there) from `web/`: push the environment, start a run, follow it, and read the verdict, plan, brief, log and team. New `GET /runs` lists the runs; `GET /runs/{id}` also returns the run's `prompt`, `team_notes`, `attachments`, `input_id`, `source` and `created`. New env var `TAI_WEB_DIR`. The new-run form explains each input; attachments are shown as "context for this idea" with a large drop zone that takes files or whole folders (paths kept, such as `attachments/quotes/q1.csv`). "Choose a folder" uses `showDirectoryPicker` where the browser has it (Chrome, Edge) and otherwise the upload input, whose browser warning the page cannot change; there it suggests dragging folders in. Folder picking and dropping were checked only with simulated input, not a real folder from Finder. Checked in a browser against the tests' fake provider only, not on a real run. See [web.md](web.md).
 - **Domain packs removed.** `pack.yaml`, `domain_packs/` and their parsing are gone (`PACK_ENTRY`, `parse_pack`, `TeamHints`, pinned phases, pack sources, fixed owners). A `pack.yaml` pushed now is refused (422), and the `--pack` option is gone. The run's bundle is still called `Pack` (`pack_id`, `pack.py`). Not yet run with real models. Details: [history/1512-1612.md](history/1512-1612.md).

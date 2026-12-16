@@ -7,6 +7,9 @@ its own reference to the environment it started with, so a later `PUT /environme
 a run in flight. A run keeps its state in memory and writes state.json only when it ends, so GET
 reads a run in progress from the in-memory registry (`app.state.live_runs`) and a finished one
 from disk.
+
+Every run writes what it was given to input.json when it starts, so `POST /runs/{id}/rerun` can
+start a failed or interrupted run again on the same inputs without the client sending them again.
 """
 
 import asyncio
@@ -33,6 +36,8 @@ from tai.run.state import STATE_FILE
 log = logging.getLogger(__name__)
 RUN_ID = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z0-9-]+$")
 ROSTER_FILE = "roster.json"
+INPUT_FILE = "input.json"  # the run's RunIn, attachments included
+RERUNNABLE = {"failed", "interrupted"}
 
 
 def runs_dir() -> Path:
@@ -72,6 +77,46 @@ async def start_run(body: RunIn, request: Request, provider: Provider, config: B
     """Start a run: bootstrap a team for this prompt, then judge it. Without an environment: 404.
     Bad attachments, or a prompt found inside an environment document (the inputs to judge must
     not be part of the environment): 422. A failed bootstrap fails the run (see GET)."""
+    return _start(body, request, provider, config)
+
+
+@router.post("/{run_id}/rerun", status_code=202)
+async def rerun(run_id: str, request: Request, provider: Provider, config: Bootstrap) -> dict:
+    """Start a new run on a failed or interrupted run's inputs (from its input.json), against the
+    environment active now. Answers like POST /runs, plus `rerun_of`. No such run: 404; a run that
+    is running or done, or one from before input.json was written that had attachments: 409."""
+    if not RUN_ID.match(run_id):
+        raise HTTPException(404, "no such run")
+    run_dir = runs_dir() / run_id
+    if not run_dir.is_dir() and run_id not in request.app.state.live_runs:
+        raise HTTPException(404, "no such run")
+    status = _status(run_id, request)
+    if status not in RERUNNABLE:
+        raise HTTPException(409, f"run {run_id} is {status}; only a failed or interrupted run can be resubmitted")
+    if (run_dir / INPUT_FILE).exists():
+        body = RunIn.model_validate_json((run_dir / INPUT_FILE).read_text(encoding="utf-8"))
+    else:  # a run from before input.json: its state holds everything but the attachments' text
+        state = RunState.load(run_dir) if (run_dir / STATE_FILE).exists() else None
+        if state is None or state.attachments:
+            raise HTTPException(409, f"run {run_id} did not keep its inputs (it predates input.json); start it from the form")
+        body = RunIn(prompt=state.idea, team_notes=state.team_notes, source=state.idea_source, input_id=state.input_id or None)
+    return _start(body, request, provider, config) | {"rerun_of": run_id}
+
+
+def _status(run_id: str, request: Request) -> str:
+    """running, done, failed, or interrupted (a directory with no state.json and no run in memory)."""
+    if (state := request.app.state.live_runs.get(run_id)) is not None:
+        return state.status
+    path = runs_dir() / run_id
+    if not (path / STATE_FILE).exists():
+        return "interrupted"
+    try:
+        return RunState.load(path).status
+    except ValidationError:
+        return "unreadable"
+
+
+def _start(body: RunIn, request: Request, provider: Any, config: Any) -> dict:
     env = active(request)  # this run keeps this environment, whatever is pushed later
     problems = check_attachments(body.attachments)
     if problems:
@@ -88,6 +133,7 @@ async def start_run(body: RunIn, request: Request, provider: Provider, config: B
     if run_dir.exists():
         raise HTTPException(409, f"run {run_id} already exists; retry in a second")
     run_dir.mkdir(parents=True)
+    (run_dir / INPUT_FILE).write_text(body.model_dump_json(indent=2), encoding="utf-8")
     state = RunState(
         run_id=run_id, pack_id=pack_hash(run_files(env, body.attachments)), idea=body.prompt,
         idea_source=body.source, input_id=body.input_id or derive_input_id(body.source),
