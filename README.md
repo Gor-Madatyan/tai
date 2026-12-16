@@ -1,117 +1,157 @@
 # tai
 
-tai runs a team of LLM agents over one product idea and writes four files:
+tai is an AI team that judges a product idea. You give it one idea in plain prose; a team of LLM agents reads your company's reference documents, debates the idea, and writes four files:
 
-- `verdict.json`: `valid`, `valid_with_changes` or `not_valid`, with reasons, blocking issues and the changes needed;
-- `plan.json`: a build plan (none for `not_valid`);
-- `agent_log.jsonl`: every message;
-- `brief.md`: a one-page brief.
+| File | What it is |
+|------|------------|
+| `verdict.json` | `valid`, `valid_with_changes` or `not_valid`, with reasons, blocking issues and the changes needed |
+| `plan.json` | a build plan (none for `not_valid`) |
+| `brief.md` | a one-page brief, the thing to read first |
+| `agent_log.jsonl` | every message the agents sent |
 
-The engine is generic. A run has two inputs:
+A run has two inputs: the **reference documents** (the company's standing material, loaded once per server start) and your **prompt** (the idea, with optional notes on the team and text files about this one idea). Every run designs its own team of 4 to 7 agents from both. All model calls go through [OpenRouter](https://openrouter.ai/).
 
-- the **environment**: the company's reference documents, pushed once;
-- the manager's **prompt**: the idea in prose, with optional team notes and text attachments.
+**Every real run costs money** (paid and rate-limited API calls) and takes several minutes. The tests do not (`uv run pytest` is offline).
 
-Every run bootstraps its own team of 4 to 7 agents from both. Code runs the process as a state machine and sets the verdict label. All model calls go through OpenRouter.
+## 1. Set up
 
-How the system works: [docs/README.md](docs/README.md). Where the work stands: [docs/handoff.md](docs/handoff.md).
+You need an OpenRouter API key and either [Docker](https://www.docker.com/products/docker-desktop/) or [uv](https://docs.astral.sh/uv/) (Python 3.12). The bentonite data pack must be in `data/`. It is confidential and gitignored: never commit it.
 
-## Quickstart
+```bash
+cp .env.example .env     # then put your OPENROUTER_API_KEY in .env
+```
+
+## 2. Start the server
+
+**With Docker** (the easiest; `data/` is mounted read-only, runs are written to `./outputs`):
+
+```bash
+scripts/run.sh                    # builds the image the first time; scripts/stop.sh stops it
+scripts/run.sh --profile smoke    # pick the model profile: dev (default), prod or smoke
+scripts/run.sh --build            # rebuild the image after a code change
+```
+
+On Windows use `scripts\run.ps1 -Profile smoke` (PowerShell) or `scripts\run.cmd --profile smoke` (cmd).
+
+**Without Docker:**
 
 ```bash
 uv sync
-set -a; source .env; set +a        # OPENROUTER_API_KEY, AGENT_CREATOR_MODEL, AGENT_MODEL_PROFILE
-uv run pytest                      # offline tests, no API calls
-
-# CLI: bootstrap a team and run one idea on the bentonite environment
-uv run python scripts/run_idea.py --idea sample:C
-
-# Server, with the web interface at http://localhost:8000/ui/
+set -a; source .env; set +a       # load the settings into the shell
 uv run uvicorn tai.api.app:app --port 8000
-uv run python scripts/push_environment.py --name bentonite
-curl -X POST localhost:8000/runs -H 'content-type: application/json' -d '{"prompt": "..."}'
 ```
 
-The bentonite data pack lives in `data/`. It is confidential and gitignored, so never commit it. The inputs to be judged (`data/01_product_profiles/`, `data/05_sample_inputs.md`, `data/README.md`) never go into the environment.
+## 3. Load the reference documents
 
-Or in Docker (needs `.env`; `data/` is mounted read-only, runs land in `./outputs`):
+The server keeps them in memory, so **do this after every start** (a restart forgets them). Two ways:
+
+- **In the web interface:** open http://localhost:8000/, go to **Reference documents** in the sidebar, choose **Add a folder** (or **Add files**), pick `data/02_raw_material.md`, `data/03_equipment/` and `data/04_market/`, then press **Save changes**. Nothing reaches the server until you save.
+- **From a terminal**, which loads the same documents in one command:
 
 ```bash
-scripts/run.sh                 # builds the image first if it is missing; scripts/stop.sh stops it
-docker compose exec tai python scripts/push_environment.py --name bentonite
+docker compose exec tai python scripts/push_environment.py --name bentonite   # Docker
+uv run python scripts/push_environment.py --name bentonite                    # without Docker
 ```
 
-On Windows use `scripts\run.ps1` / `scripts\stop.ps1` (PowerShell) or `scripts\run.cmd` / `scripts\stop.cmd` (cmd).
+Load only those three. Never load the things being judged (`data/01_product_profiles/`, `data/05_sample_inputs.md`, `data/README.md`): the evaluation must stay fair, and the server refuses a prompt found inside a document.
 
-- CLI options, dev and deliverable runs, Docker: [docs/running.md](docs/running.md)
-- HTTP API: [docs/api.md](docs/api.md)
-- Web interface (push the environment, start runs, read the outputs in a browser): [docs/web.md](docs/web.md)
+## 4. Where to open what
 
-## Configuration
+| What | Where |
+|------|-------|
+| **Web interface** (start here) | http://localhost:8000/ (redirects to `/ui/`) |
+| API reference (interactive) | http://localhost:8000/docs |
+| A run's files on disk | `outputs/dev/<run_id>/` (`outputs/<input_id>/` for a deliverable run) |
+| Server logs (Docker) | `docker compose logs -f tai` |
 
-| Env var | Meaning |
+If you chose another host port with `TAI_PORT` (Docker only), use that instead of 8000.
+
+## 5. Use it
+
+### In the web interface
+
+1. **Reference documents**: check that documents are loaded (the sidebar shows it, with a red border when none are). Add files or a folder, remove what does not belong, then **Save changes**.
+2. **New run**: write or load the idea (the manager's prompt, required). Optionally add **context files** (facts about this one idea only, such as a supplier quote) and **notes on the team** (experts you want, areas to stress; [team_notes/bentonite.md](team_notes/bentonite.md) is a ready example). Start the run.
+3. **Runs** (the sidebar): open your run. While it runs the page shows its phase and a draft verdict, marked unfinished. When the banner says "Run finished", read the **Brief** tab first, then **Verdict**, **Plan**, **Team** (who judged it, and why) and **Log**. A failed run has a **Resubmit** button.
+
+Details of every page: [docs/web.md](docs/web.md).
+
+### From the command line
+
+One idea, end to end, without a server (the idea can be `sample:A`/`B`/`C`, `P01`..`P09` from the data pack, `@file`, or text):
+
+```bash
+uv run python scripts/run_idea.py --idea sample:C
+uv run python scripts/run_idea.py --idea P01 --team-notes @team_notes/bentonite.md
+uv run python scripts/run_idea.py --idea P01 --deliver        # the deliverable: outputs/P01/
+```
+
+It prints the cost, the reasons and the coverage at the end. All options: [docs/running.md](docs/running.md).
+
+### Through the HTTP API
+
+```bash
+curl -X POST localhost:8000/runs -H 'content-type: application/json' \
+     -d '{"prompt": "Can we make cat litter from our clay?", "team_notes": "Include a pet-retail expert."}'
+curl localhost:8000/runs                  # every run, newest first
+curl localhost:8000/runs/<run_id>         # status, and the output files once written
+```
+
+Fields and errors: [docs/api.md](docs/api.md).
+
+## 6. Reading a result
+
+- **Verdict**: `valid` (no blocking issue stands), `valid_with_changes` (the idea can work if the listed `changes_needed` are made), `not_valid` (a confirmed screen failure or an infeasible blocking issue; no plan is written). Code sets the label from the issue list; no model can change it.
+- **Numbers** in `verdict.json` and `plan.json` are never bare: each is `{value, unit, kind, source}`, with kind `fact`, `inference`, `assumption` or `missing`. Check the kind before trusting a figure. The web interface shows them as coloured chips.
+- A run is finished only when all four files exist. `verdict.json` appears minutes before the plan and the brief, so it is a draft until then.
+
+File details: [docs/outputs.md](docs/outputs.md).
+
+## Settings
+
+The server reads these from the environment (`.env` with Docker or after `source .env`):
+
+| Setting | Meaning |
 |---------|---------|
-| `OPENROUTER_API_KEY` | OpenRouter key. |
-| `AGENT_CREATOR_MODEL` | Model that designs the team at the start of every run. Required. |
-| `AGENT_MODEL_PROFILE` | `prod` (default): `config/model_catalog.yaml`. `dev`: `config/model_catalog.dev.yaml` (deepseek, with the paid `meta/muse-ember-1.1` as chair and critic). `smoke`: `config/model_catalog.smoke.yaml` (the free NVIDIA model `nvidia/nemotron-3.5-super-vl:free`, with the paid `meta/muse-ember-1.1` as chair and critic, for plumbing tests). |
-| `AGENT_MODEL_CATALOG` | Explicit path to a model catalog. Takes precedence over `AGENT_MODEL_PROFILE`. |
-| `AGENT_TEAM_GUIDANCE` | Path to the team guidance (default `config/team_guidance.md`). |
-| `OPENROUTER_TIMEOUT` | Read timeout in seconds for one HTTP response (default 600; `none` waits indefinitely). Bootstrap relies on it. |
-| `TAI_TURN_TIMEOUT` | Wall-clock limit in seconds for one model call in a turn, HTTP retries included (default 180). |
-| `TAI_ROUTER_MODEL` | Decision model that routes agents' questions (default `perplexity/pplx-decider-v1.3:free`; `off`: the chair always routes). |
-| `TAI_ROUTER_THRESHOLD` | Minimum top probability for the router's choice (default 0.6). |
-| `TAI_RUNS_DIR` | Where the server writes runs (default `outputs/dev/`). |
-| `TAI_WEB_DIR` | The web interface's folder, served at `/ui/` (default `web/`; not served when the folder is missing). |
-| `TAI_INFERENCE_PROVIDER` | Provider implementation (default and only value: `openrouter`). |
+| `OPENROUTER_API_KEY` | Your OpenRouter key. Required. |
+| `AGENT_CREATOR_MODEL` | The model that designs the team at the start of every run. Required. |
+| `AGENT_MODEL_PROFILE` | Which models the team uses: `prod` (default), `dev` (cheaper, for development) or `smoke` (a free model, for checking the plumbing). The Docker scripts set it from `--profile` and default to `dev`. |
+| `TAI_PORT` | Docker only: the host port (default 8000). Without Docker use `--port`. |
 
-The server refuses to start if `AGENT_CREATOR_MODEL` is missing or the catalog cannot be read. Relative paths are resolved against the working directory.
+All settings, the editable model catalog and team guidance: [docs/configuration.md](docs/configuration.md). To get an extra expert on a team, ask for it in the team notes (no code change): [docs/adding-an-agent.md](docs/adding-an-agent.md).
 
-Two files can be edited without changing code:
+## When something goes wrong
 
-- **The model catalog.** Code reads only the model ids under `models:` (the creator can assign no other model), their `context_tokens` and `max_agents_per_model`. The creator gets the whole file word for word, so notes and rules can be added as plain text. Code does not enforce them.
-- **The team guidance.** Code reads the bullets under `## Areas every team covers`, and every roster must name an expert for each area. The rest is advice to the creator.
+| Symptom | Cause and fix |
+|---------|---------------|
+| Start run is disabled, or `POST /runs` answers 404 | No reference documents are loaded: do step 3 (again after every restart). |
+| `.env is missing` | `cp .env.example .env` and fill in the key. |
+| `Docker is not running` | Start Docker Desktop and run the script again. |
+| The server does not start | `AGENT_CREATOR_MODEL` is missing in `.env`, or the model catalog cannot be read. |
+| Prompt refused with 422 | The prompt (or an attachment name or type) is invalid; a prompt that appears inside a reference document is refused. Only `.md`, `.csv` and `.txt` files are accepted. |
+| A page shows old behaviour | Two servers can share port 8000 (a container on all interfaces, a local `uvicorn` on `127.0.0.1`). Stop the one you do not use. |
+| A run failed or was interrupted | Open it and press **Resubmit**, or `POST /runs/<run_id>/rerun`. |
+| Stop everything | `scripts/stop.sh` (Docker; the image and `outputs/` stay), or Ctrl-C for a local server. |
 
-See [docs/bootstrap.md](docs/bootstrap.md).
+## Tests
 
-## Adding an agent
-
-**An expert needs no code change.** The team is designed per run from the documents, the team guidance and the manager's team notes. To add an expert, ask for it in prose in the team notes (`team_notes` in `POST /runs`, or `--team-notes` on the CLI). Name the role, and optionally an id, its phases (`screen`, `debate`, `plan`), its primary files and the plan fields it should own, for example:
-
-```markdown
-I want a pet-retail channel expert, id `retail_channels`, in the debate and the plan.
-Its primary files are under `data/04_market/`. Give it the sales volume.
+```bash
+uv run pytest        # offline, with a fake model provider; no API calls, no cost
 ```
-
-The creator adds the expert on top of the areas in the team guidance, never in place of one. It reports every note it did not follow, with the reason, in `team_notes_not_followed` (shown by `GET /runs/{id}` and in `roster.json`). [team_notes/bentonite.md](team_notes/bentonite.md) is a full example that asks for the five usual bentonite experts. The limits are fixed in code:
-
-- 4 to 7 agents, the chair and the critic included;
-- screen 1–2 experts, debate at least 2, plan at least 1;
-- models from the catalog only.
-
-See [docs/environment-and-prompt.md](docs/environment-and-prompt.md#what-the-manager-cannot-ask-for).
-
-**To make an area mandatory for every team**, add a bullet under `## Areas every team covers` in [config/team_guidance.md](config/team_guidance.md). No code change is needed.
-
-**A new built-in role** (an agent like the chair or the critic, present in every run with a fixed job) needs code:
-
-- its id in `BUILTIN_IDS` and its phases in `PHASES` ([orchestrator/phases.py](src/tai/orchestrator/phases.py));
-- its description in `BUILTIN_ROLES` ([bootstrap/roster.py](src/tai/bootstrap/roster.py));
-- its steps in `STEPS` ([run/schema.py](src/tai/run/schema.py));
-- its turns in the phase runners ([run/orchestrator.py](src/tai/run/orchestrator.py)).
-
-Then bump `ROSTER_CONTRACT`, and raise `MAX_AGENTS` if the team needs the room.
 
 ## Repository
 
 ```
 src/tai/      the engine (inference, orchestrator, bootstrap, run, api)
-web/          the web interface (static HTML, CSS and JS), served by the server at /ui/
-scripts/      push_environment.py, run_idea.py, run_turn.py; run and stop for Docker (.sh, .ps1, .cmd)
+web/          the web interface (static HTML, CSS and JS), served at /ui/
+scripts/      run_idea.py, run_turn.py, push_environment.py; run and stop for Docker (.sh, .ps1, .cmd)
 config/       model catalogs per profile, team guidance
 team_notes/   bentonite.md: optional team notes for the bentonite runs
-tests/        offline tests with a fake provider
+tests/        offline tests
 docs/         how it works, the handoff, the history
-Dockerfile    the server image (no data/, .env or outputs/ inside; see .dockerignore)
-compose.yaml  runs the image with .env, data/ (read-only) and outputs/ mounted
-outputs/      run outputs (outputs/<input_id>/, outputs/dev/); the whole folder is gitignored
+data/         the confidential data pack (gitignored)
+outputs/      run outputs (gitignored)
+Dockerfile, compose.yaml, .env.example
 ```
+
+How the system works and where the work stands: [docs/README.md](docs/README.md) (start with [docs/handoff.md](docs/handoff.md)).

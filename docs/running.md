@@ -3,10 +3,11 @@
 Every real run makes paid or rate-limited API calls through OpenRouter, so ask the user before starting one. `uv run pytest` is offline.
 
 ```bash
+# .env: copy .env.example (tracked, placeholders only) and fill in the key
 set -a; source .env; set +a   # OPENROUTER_API_KEY, AGENT_CREATOR_MODEL, AGENT_MODEL_PROFILE (smoke | dev | prod)
 ```
 
-Environment variables: the root [README](../README.md#configuration).
+Environment variables: [configuration.md](configuration.md) (the essentials are in the root [README](../README.md#settings)).
 
 ## `scripts/run_idea.py`: one idea, end to end
 
@@ -77,7 +78,7 @@ The run and stop scripts in [scripts/](../scripts/) wrap compose, one per shell:
 | PowerShell (Windows, or `pwsh` anywhere) | `scripts\run.ps1` | `scripts\stop.ps1` |
 | cmd (Windows) | `scripts\run.cmd` | `scripts\stop.cmd` |
 
-The run script checks that Docker is running and `.env` exists, creates `outputs/`, builds `tai:latest` if the image is missing (or always with `--build`, `-Build` in PowerShell), then runs `docker compose up -d` and prints the URL. The stop script runs `docker compose down`; the image and `outputs/` stay. They work from any folder. [.gitattributes](../.gitattributes) keeps `.sh` files LF and `.cmd` files CRLF, and `.dockerignore` keeps the scripts out of the image.
+The run script checks that Docker is running and `.env` exists, creates `outputs/`, builds `tai:latest` if the image is missing (or always with `--build`, `-Build` in PowerShell), then runs `docker compose up -d` and prints the URL. `--profile prod|dev|smoke` (`-Profile` in PowerShell) picks the model catalog for this start: the script checks that `config/model_catalog[.NAME].yaml` exists and passes `AGENT_MODEL_PROFILE` to the container, overriding `.env`; without it the scripts use `dev` (the default of the scripts only; the server itself defaults to prod when `AGENT_MODEL_PROFILE` is unset), so a profile in `.env` is ignored by them. It combines with `--build`, e.g. `scripts/run.sh --build --profile dev`. The stop script runs `docker compose down`; the image and `outputs/` stay. They work from any folder. [.gitattributes](../.gitattributes) keeps `.sh` files LF and `.cmd` files CRLF, and `.dockerignore` keeps the scripts out of the image.
 
 The same by hand:
 
@@ -90,7 +91,7 @@ docker compose down
 ```
 
 - [Dockerfile](../Dockerfile) builds the server with `uv sync --locked --no-dev` and copies `config/`, `web/`, `team_notes/` and `scripts/`. [.dockerignore](../.dockerignore) keeps `data/`, `.env` and `outputs/` out of the image, so the image holds nothing confidential.
-- [compose.yaml](../compose.yaml) reads `.env` (required), mounts `./data` read-only at `/app/data` and `./outputs` at `/app/outputs`, so runs land in the host's `outputs/` as without Docker. `TAI_PORT` changes the host port (default 8000). The container runs as uid 1000.
+- [compose.yaml](../compose.yaml) reads `.env` (required), mounts `./data` read-only at `/app/data` and `./outputs` at `/app/outputs`, so runs land in the host's `outputs/` as without Docker. `AGENT_MODEL_PROFILE` is passed through from the shell when set (the run scripts always set it, `dev` by default) and wins over `.env`. A plain `docker compose up` does not set it, so `.env` decides there. `TAI_PORT` changes the host port (default 8000). The container runs as uid 1000.
 - The environment is held in memory, so push it again after every restart of the container.
 
 ## `scripts/run_turn.py`: one turn by hand

@@ -10,6 +10,9 @@ services:
     env_file:
       - path: .env
         required: true
+    environment:
+      # Passed through from the shell only when set (scripts/run.* --profile); otherwise .env decides.
+      - AGENT_MODEL_PROFILE
     volumes:
       - ./outputs:/app/outputs
       - ./data:/app/data:ro
