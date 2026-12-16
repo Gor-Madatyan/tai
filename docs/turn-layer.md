@@ -88,7 +88,7 @@ user       this turn's input (context.turn_message)
 ```
 
 - **The first message** is built from the run's pack and the state. It has five parts:
-  1. `# Documents`: every document of the run (the environment's and the attachments under `attachments/`; not `pack.yaml`), as `<file path>` blocks;
+  1. `# Documents`: every document of the run (the environment's and the attachments under `attachments/`), as `<file path>` blocks;
   2. `# Rules` (`context.RULES`, the same for every role). Since 15.12 they include: what the manager states about the company in the prompt or an attachment (a budget, a date, a process it will not add) is given, never a data gap for want of a document confirming it; and when the documents list the company's equipment, a machine or process step none lists is one the company lacks, a finding rather than missing data;
   3. `# How this works`: a role-specific note. Experts are told they work with the chair only;
   4. `# Your primary files`: the agent's `sources`, and for the chair and the critic `# The team`;

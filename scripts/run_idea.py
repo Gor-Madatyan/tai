@@ -4,18 +4,21 @@ or fails, state.json and the roster used. Questions are routed by TAI_ROUTER_MOD
 tai.run.router; `off` = the chair routes).
 
     # dev run: bootstrap a team for the prompt, everything in outputs/dev/<run_id>/ (gitignored)
-    uv run python scripts/run_idea.py --pack domain_packs/bentonite --idea sample:C
+    uv run python scripts/run_idea.py --idea sample:C
 
     # a deliverable run: write outputs/<input_id>/ (e.g. outputs/P01/); state.json and roster.json
     # go to outputs/<input_id>/trace/ (gitignored: they quote the data)
-    uv run python scripts/run_idea.py --pack domain_packs/bentonite --deliver --idea P01
+    uv run python scripts/run_idea.py --deliver --idea P01
 
-    # the manager's notes on the team, and a file attached to the prompt
-    uv run python scripts/run_idea.py --pack domain_packs/bentonite --idea @idea.md \\
+    # the manager's notes on the team (the bentonite ones ask for the five usual experts)
+    uv run python scripts/run_idea.py --team-notes @team_notes/bentonite.md --idea P01
+
+    # other notes on the team, and a file attached to the prompt
+    uv run python scripts/run_idea.py --idea @idea.md \\
         --team-notes "I want a food-safety expert on the team" --attach quote.csv
 
-The environment is --env (default: the bentonite environment, without the inputs) plus --pack's
-pack.yaml; the prompt is --idea: `sample:A|B|C`, `P01`..`P09` (read from --data), `@path/to/file`
+The environment is --env (default: the bentonite environment, without the inputs); the prompt
+is --idea: `sample:A|B|C`, `P01`..`P09` (read from --data), `@path/to/file`
 or the text (see run_turn.py). Every run bootstraps its own team unless --roster reuses one
 (dev only: the team was made for another prompt). --input-id sets the brief's input id (default:
 P01 for a profile, IDEA-B for sample B, IDEA for text). --save-roster also writes the

@@ -62,6 +62,6 @@ The chair moderated **106 of 265 turns**, accounting for about **21%** of elapse
 
 1. **Set the verdict policy.** Agree on whether the label answers “could this work?” or “should this company pursue it?” and how a new finding in planning affects the answer.
 2. **Set the bar for delivery.** Require the key reviews, publish only after validation, and make scenario assumptions and next decisions visible in the brief. Those changes address whether someone can act on the result.
-3. **Choose the run setup using a small comparison.** Check Sample C in documents-only mode. Use the same code, model profile and idea when comparing guided and documents-only P06 runs. Repeat one unchanged setup to see how much the label, blockers and recommended actions vary. Measure cost and time on the proposed delivery profile before scaling up.
+3. **Choose the run setup using a small comparison.** Check Sample C in documents-only mode. Use the same code, model profile and idea when comparing P06 runs with and without the bentonite team notes (the guided `pack.yaml` was removed on 16.12). Repeat one unchanged setup to see how much the label, blockers and recommended actions vary. Measure cost and time on the proposed delivery profile before scaling up.
 
 The existing offline suite passed all **55 tests** at the time of the review (66 since 15.12). This review also used targeted checks with a fake provider and synthetic documents. The run findings come from saved outputs. [Offline tests](../tests/test_orchestrator.py)

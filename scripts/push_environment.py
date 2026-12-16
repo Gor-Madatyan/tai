@@ -1,9 +1,9 @@
 """Push an environment to a running tai server (PUT /environment). No model is called.
 
-    # the bentonite environment (raw material, equipment, market) with its guided pack
-    uv run python scripts/push_environment.py --pack domain_packs/bentonite
+    # the bentonite environment (raw material, equipment, market)
+    uv run python scripts/push_environment.py --name bentonite
 
-    # any other environment: the documents to send (files or folders), no guided pack
+    # any other environment: the documents to send (files or folders)
     uv run python scripts/push_environment.py notes/clay.md notes/market/
 
 Paths are relative to the current folder and are sent as given; a folder sends every text file
@@ -11,7 +11,8 @@ Paths are relative to the current folder and are sent as given; a folder sends e
 The inputs to be judged never go in: not the product profiles, not the sample inputs, and not
 data/README.md, which describes them (it says one sample is a trap). An agent that sees them is
 not judged fairly; the server also refuses a run whose prompt is inside an environment document.
---pack adds that folder's pack.yaml at the root (the guided pack).
+What the team should look like is not part of the environment: it goes with each run, as the
+manager's team notes (for bentonite, team_notes/bentonite.md).
 """
 
 import argparse
@@ -25,7 +26,6 @@ import httpx
 # or data/05_sample_inputs.md (the inputs) and not data/README.md (it describes the inputs).
 ENVIRONMENT = ("data/02_raw_material.md", "data/03_equipment", "data/04_market")
 TEXT_SUFFIXES = (".md", ".csv", ".txt")
-PACK_ENTRY = "pack.yaml"
 
 
 def read_tree(root: Path, prefix: str = "") -> dict[str, str]:
@@ -38,8 +38,8 @@ def read_tree(root: Path, prefix: str = "") -> dict[str, str]:
     return files
 
 
-def read_environment(paths: list[str] | tuple[str, ...], pack: Path | None = None) -> dict[str, str]:
-    """The environment's files from relative paths (files or folders), plus `pack`/pack.yaml if given."""
+def read_environment(paths: list[str] | tuple[str, ...]) -> dict[str, str]:
+    """The environment's files from relative paths (files or folders)."""
     files: dict[str, str] = {}
     for raw in paths:
         rel = PurePosixPath(Path(raw).as_posix().rstrip("/"))
@@ -57,24 +57,18 @@ def read_environment(paths: list[str] | tuple[str, ...], pack: Path | None = Non
             files[str(rel)] = path.read_text(encoding="utf-8")
         else:
             raise SystemExit(f"{raw}: not found")
-    if pack is not None:
-        entry = pack / PACK_ENTRY
-        if not entry.is_file():
-            raise SystemExit(f"{entry} not found")
-        files[PACK_ENTRY] = entry.read_text(encoding="utf-8")
     return files
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("paths", nargs="*", default=list(ENVIRONMENT), help="documents or folders (default: the bentonite environment)")
-    ap.add_argument("--pack", type=Path, help="folder with a guided pack.yaml to send at the root")
-    ap.add_argument("--name", help="environment name (default: the pack folder's name, or 'environment')")
+    ap.add_argument("--name", default="environment", help="environment name (default: 'environment')")
     ap.add_argument("--server", default="http://127.0.0.1:8000")
     args = ap.parse_args()
 
-    files = read_environment(args.paths, args.pack)
-    name = args.name or (args.pack.name if args.pack else "environment")
+    files = read_environment(args.paths)
+    name = args.name
     print(f"pushing {name}: {len(files)} files, {sum(map(len, files.values()))} chars", flush=True)
     for path in sorted(files):
         print(f"  {path}")
@@ -85,7 +79,7 @@ def main() -> int:
         print(r.text, file=sys.stderr)
         return 1
     body = r.json()
-    print(f"environment_id {body['environment_id']} (guided: {body['guided']})")
+    print(f"environment_id {body['environment_id']}")
     return 0
 
 

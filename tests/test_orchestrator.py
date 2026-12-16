@@ -16,7 +16,7 @@ from typing import Any, Callable
 import pytest
 
 from tai.bootstrap.pack import Pack
-from tai.bootstrap.roster import ROSTER_CONTRACT, AgentSpec, Roster, TeamHints
+from tai.bootstrap.roster import ROSTER_CONTRACT, AgentSpec, Roster
 from tai.inference import (
     ChatModel,
     ChatRequest,
@@ -174,8 +174,8 @@ ROSTER = Roster(
 def make_pack(**settings: Any) -> Pack:
     settings.setdefault("plan", {}).setdefault("owners", OWNERS)
     return Pack(
-        pack_id="sha256:test", name="test", files={"pack.yaml": "name: test", "data/notes.md": "Our clay is grey."},
-        team=TeamHints(), phases=PhaseSettings.model_validate(settings), roster=ROSTER,
+        pack_id="sha256:test", name="test", files={"data/notes.md": "Our clay is grey."},
+        phases=PhaseSettings.model_validate(settings), roster=ROSTER,
     )
 
 
@@ -450,7 +450,7 @@ def test_full_run(tmp_path):
     calls = first_attempts(provider)
 
     # One turn at a time, except the answers to the final question (the screen checks run in
-    # order unless the pack sets screen.parallel).
+    # order unless the settings set screen.parallel).
     assert provider.rec.overlapped == {("verdict", "final_answer")}
 
     # The debate follows the creator's order, and the chair moderates after every expert or critic turn.
@@ -563,9 +563,9 @@ def test_full_run(tmp_path):
             assert not others, (c.agent, c.step, others)
     # ... while the chair and critic know the team.
     assert "`market_pricing`" in first_attempts(provider, "critic")[0].messages[1][1]
-    # The documents are in every first message; pack.yaml is not.
+    # The documents are in every first message.
     first = first_attempts(provider, "regulatory")[0].messages[1][1]
-    assert '<file path="data/notes.md">' in first and "pack.yaml" not in first
+    assert '<file path="data/notes.md">' in first
     # The prompt is there; where it came from is not.
     assert "<prompt>\na white clay mask\n</prompt>" in first and "Source:" not in first
 
@@ -742,7 +742,6 @@ def test_roster_order_and_context_are_validated():
 
     catalog = ModelCatalog.parse("models:\n  big: {context_tokens: 1000000}\n  small: {context_tokens: 32000}\n")
     config = BootstrapConfig("big", catalog)
-    hints = TeamHints(min_agents=4, max_agents=4)
 
     def a(id, phases, model="big", sources=()):
         return {"id": id, "name": id, "role": "r", "model": model, "model_rationale": "-", "max_tokens": 2000,
@@ -751,7 +750,7 @@ def test_roster_order_and_context_are_validated():
     owners = {f: "xx" for f in PLAN_FIELDS}
     agents = [a("chair", [], "small"), a("critic", []), a("xx", ["screen", "debate", "plan"], sources=["data/"]), a("yy", ["debate"])]
     errors = validate_roster({"team_rationale": "-", "agents": agents, "plan_owners": owners,
-                              "order": {"screen": ["xx"], "debate": ["xx"], "plan": ["xx"]}}, config, hints)
+                              "order": {"screen": ["xx"], "debate": ["xx"], "plan": ["xx"]}}, config)
     assert any("order.debate" in e for e in errors)
     assert any("'chair' uses small" in e for e in errors)
     agents[0]["model"] = "big"
@@ -759,18 +758,17 @@ def test_roster_order_and_context_are_validated():
     agents[1]["system_prompt"] = "word " * 60 + "Recommend valid_with_changes when tests are missing."
     ok_order = {"screen": ["xx"], "debate": ["yy", "xx"], "plan": ["xx"]}
     assert any("names 'valid_with_changes'" in e for e in validate_roster(
-        {"team_rationale": "-", "agents": agents, "order": ok_order, "plan_owners": owners}, config, hints))
+        {"team_rationale": "-", "agents": agents, "order": ok_order, "plan_owners": owners}, config))
     agents[1]["system_prompt"] = "word " * 60
     files = {"data/clay.md": "grey clay"}
     good = {"team_rationale": "-", "agents": agents, "order": ok_order, "plan_owners": owners}
-    assert validate_roster(good, config, hints, files) == []
-    # Every plan field needs an owner tagged into the plan, unless the pack fixes it.
-    errors = validate_roster({**good, "plan_owners": {**owners, "capex": "yy"}}, config, hints)
+    assert validate_roster(good, config, files) == []
+    # Every plan field needs an owner tagged into the plan.
+    errors = validate_roster({**good, "plan_owners": {**owners, "capex": "yy"}}, config)
     assert any("capex='yy'" in e for e in errors)
-    assert validate_roster({**good, "plan_owners": {**owners, "capex": "yy"}}, config, hints, fixed_owners={"capex": "zz"}) == []
     # An expert's primary files must be documents of the run.
     agents[3]["sources"] = ["market/"]
-    assert any("'market/' matches no document" in e for e in validate_roster(good, config, hints, files))
+    assert any("'market/' matches no document" in e for e in validate_roster(good, config, files))
 
 
 # --- the no-bare-numbers rule -----------------------------------------------------------------
@@ -827,7 +825,7 @@ def test_post_runs_bootstraps_and_runs_in_background(tmp_path, monkeypatch):
         assert client.post("/runs", json={"prompt": "x"}).status_code == 404  # no environment yet
         assert client.put("/environment", json={"name": "e", "files": {"data/prices.xlsx": "?"}}).status_code == 422
         env = {"name": "e", "files": {"data/notes.md": "Our clay is grey.", "data/samples.md": f"> {prompt}"}}
-        assert client.put("/environment", json=env).json()["guided"] is False
+        assert client.put("/environment", json=env).json()["files"] == 2
         # The prompt is in an environment document: the agents would see the input as data.
         resp = client.post("/runs", json={"prompt": prompt})
         assert resp.status_code == 422 and "data/samples.md" in resp.json()["detail"]
@@ -1606,48 +1604,41 @@ def test_a_roster_made_for_another_contract_is_refused():
 # --- the environment, the prompt and the per-run team -----------------------------------------
 
 
-def test_environment_is_text_only_and_the_guided_pack_is_optional():
+def test_environment_is_text_only():
     from tai.bootstrap.pack import PackError, build_environment
 
     env = build_environment("e", {"data/clay.md": "grey", "data/market.csv": "a,b\n1,2"})
-    assert not env.guided and env.team.required_roles and env.phases.plan.owners == {}  # chair and critic only
+    assert sorted(env.files) == ["data/clay.md", "data/market.csv"]
     for files, problem in [
         ({"data/prices.xlsx": "?"}, "only text documents"),
         ({"../clay.md": "x"}, "unsafe path"),
         ({"attachments/a.md": "x"}, "reserved"),
-        ({"pack.yaml": "name: x"}, "no documents"),
-        ({"pack.yaml": "team:\n  shared_sources: [data/README.md]\n", "data/clay.md": "x"}, "matches no file"),
+        ({}, "no documents"),
+        ({"pack.yaml": "team: {}", "data/clay.md": "x"}, "only text documents"),  # no team configuration file
     ]:
         with pytest.raises(PackError, match=problem):
             build_environment("e", files)
-    guided = build_environment("e", {"pack.yaml": "phases:\n  plan:\n    owners: {capex: econ}\n", "data/clay.md": "x"})
-    assert guided.guided and guided.phases.plan.owners == {"capex": "econ"}
 
 
 def test_a_prompt_inside_the_environment_is_a_leak():
     from tai.bootstrap.pack import find_leak
 
     samples = "**Idea C (bad idea test)**\n> White bentonite face powder for premium brands in the EU,\n> snow-white colour is a must.\n\nIdea C is a trap."
-    env = {"data/clay.md": "Our clay is grey.", "data/samples.md": samples, "pack.yaml": "White bentonite face powder"}
+    env = {"data/clay.md": "Our clay is grey.", "data/samples.md": samples}
     assert find_leak(env, "white bentonite face powder for premium brands in the EU, snow-white colour is a must.") == "data/samples.md"
     assert find_leak(env, "Grey clay cat litter for Armenia") is None
-    assert find_leak({"pack.yaml": "x"}, "x") is None  # pack.yaml is configuration, not a document
 
 
-def test_the_run_gets_the_creators_owners_and_sources_with_the_pack_winning():
+def test_the_run_gets_the_creators_owners_and_sources():
     from tai.bootstrap.pack import assemble_pack, build_environment
 
-    pack_yaml = (
-        "team:\n  required_roles:\n    - id: regulatory\n      description: rules\n      sources: [data/rules.md]\n"
-        "phases:\n  plan:\n    owners: {claims: regulatory}\n"
-    )
-    env = build_environment("e", {"pack.yaml": pack_yaml, "data/rules.md": "r", "data/clay.md": "c"})
-    agents = [a.model_copy(update={"sources": ["data/clay.md"]}) for a in ROSTER.agents]
-    roster = ROSTER.model_copy(update={"agents": agents, "plan_owners": {**OWNERS, "claims": "market_pricing"}})
+    env = build_environment("e", {"data/rules.md": "r", "data/clay.md": "c"})
+    agents = [a.model_copy(update={"sources": ["data/"] if a.id == "regulatory" else ["data/clay.md"]}) for a in ROSTER.agents]
+    roster = ROSTER.model_copy(update={"agents": agents, "plan_owners": {**OWNERS, "claims": "regulatory"}})
     pack = assemble_pack(env, {"quote.csv": "price,1"}, roster)
     assert pack.phases.plan.owners["claims"] == "regulatory" and pack.phases.plan.owners["capex"] == "unit_economics"
     assert P in pack.roster.get("regulatory").phases  # an owner always plans
-    assert pack.roster.get("regulatory").sources == ["data/rules.md"]  # the pack's sources win
+    assert pack.roster.get("regulatory").sources == ["data/clay.md", "data/rules.md"]  # a folder resolves to its files
     assert pack.roster.get("raw_material").sources == ["data/clay.md"] and pack.roster.get("chair").sources == []
     assert pack.files["attachments/quote.csv"] == "price,1"
 
@@ -1937,7 +1928,7 @@ def test_team_guidance_areas_must_each_have_an_expert():
     assert small.areas == ("raw material", "safety and regulation")
     config = BootstrapConfig("big", ModelCatalog.parse("models:\n  big: {context_tokens: 1000000}\n"), small)
     assert roster_schema(config)["properties"]["coverage"]["required"] == ["raw material", "safety and regulation"]
-    assert "<team_guidance>\n## Areas every team covers" in _user_message(config, {}, TeamHints(), "an idea", "", {})
+    assert "<team_guidance>\n## Areas every team covers" in _user_message(config, {}, "an idea", "")
 
     def a(id, phases, prompt="word " * 60):
         return {"id": id, "name": id, "role": "r", "model": "big", "model_rationale": "-", "max_tokens": 2000,
@@ -1947,10 +1938,9 @@ def test_team_guidance_areas_must_each_have_an_expert():
               a("seller", ["debate"], "word " * 60 + "market"), a("planner", ["plan"], "word " * 60 + "safety")]
     roster = {"team_rationale": "-", "agents": agents, "plan_owners": {f: "clay" for f in PLAN_FIELDS},
               "order": {"screen": ["clay"], "debate": ["clay", "seller"], "plan": ["clay", "planner"]}}
-    hints = TeamHints(min_agents=4, max_agents=6)
 
     def errors(coverage):
-        return [e for e in validate_roster({**roster, "coverage": coverage}, config, hints) if "coverage" in e]
+        return [e for e in validate_roster({**roster, "coverage": coverage}, config) if "coverage" in e]
 
     assert any("no expert covers 'safety and regulation'" in e for e in errors({"raw material": "clay"}))
     assert any("not an expert" in e for e in errors({"raw material": "clay", "safety and regulation": "critic"}))

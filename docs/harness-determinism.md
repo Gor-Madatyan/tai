@@ -88,9 +88,9 @@ Change [OpenRouter](../src/tai/inference/openrouter.py), [turns](../src/tai/run/
 
 ### 2. Compile the team and the rules before the run
 
-Work in [bootstrap](../src/tai/bootstrap/), [phase settings](../src/tai/orchestrator/phases.py), [the catalog](../config/model_catalog.yaml) and [the domain pack](../domain_packs/bentonite/pack.yaml).
+Work in [bootstrap](../src/tai/bootstrap/), [phase settings](../src/tai/orchestrator/phases.py), [the catalog](../config/model_catalog.yaml) and [the team guidance](../config/team_guidance.md). (The domain pack this plan named was removed on 16.12; its content is now the optional [bentonite team notes](../team_notes/bentonite.md).)
 
-1. Let the creator supply role focus, expertise, model choice and order. Build the system message in code from that data and the current policy. Remove process instructions from generated role text and the old 50-word minimum. Reconcile `CHAIR_DESCRIPTION`, `CREATOR_SYSTEM`, `EXPERT_PHASE_TEXT`, `HOW_*` and the pack's economics wording. The chair explains a computed label. It never chooses one.
+1. Let the creator supply role focus, expertise, model choice and order. Build the system message in code from that data and the current policy. Remove process instructions from generated role text and the old 50-word minimum. Reconcile `CHAIR_DESCRIPTION`, `CREATOR_SYSTEM`, `EXPERT_PHASE_TEXT`, `HOW_*` and the economics wording of the team notes. The chair explains a computed label. It never chooses one.
 2. Bind the saved roster to pack hash, contract version, catalog/profile hash and creator configuration. Hash the effective roster separately. Run the same validator after pinning phases and attaching owners on both create and load. Today `assemble_pack` can add a planner after order validation, and [the CLI loader](../scripts/run_turn.py) discards wrapper metadata. Reject stale or incompatible rosters before inference. Allow private reuse of an exact match. Avoid a second creator call on identical pack activation.
 3. Check complete, unique owner coverage for the deliverable profile, exact order permutations, primary sources, catalog eligibility, model context, family separation where required, and configured strong-tier limits. The smoke family waiver stays explicit. Budget calls and spend separately from the number of agents. Remove misleading automatic fallback instructions from catalog text.
 4. Check capacity for all required turns, including moderation and reviews. Before dispatch reserve closing turns and the rest of any admitted question chain. Disable asking when an answer, moderation and continuation will not fit. A skipped owner must already have delivered. Fail preflight if the minimum schedule cannot fit.
@@ -107,7 +107,7 @@ Keep schemas stable per step, role, question permission and owner fields. Use fi
 |---|---|---|
 | Packaging claims | Short claim, disposition, qualification or reason, supporting references | Separate the 20-word claim from its condition. Require evidence for an allowed claim. Keep a pending test attached when rendering. Never shorten away a restriction. |
 | Process, packaging, quality | Process name, operation, machine reference, pack form, test and stage | Separate size, limits and conditions. Give the form its 12-word limit and the check its 25-word limit. Validate equipment against an exact pack index, replacing the current substring search across all data. |
-| Competitor prices | Selected candidate IDs or an explicit gap with reason and evidence needed | Restrict candidates to price facts with row, currency and basis. Check comparability criteria defined in the pack. Keep indirect benchmarks separate. A missing number cannot enter a fact list. |
+| Competitor prices | Selected candidate IDs or an explicit gap with reason and evidence needed | Restrict candidates to price facts with row, currency and basis. Check comparability criteria defined in the environment's documents. Keep indirect benchmarks separate. A missing number cannot enter a fact list. |
 | Numbers | A known value with its kind and basis, or a missing value with the evidence needed | Use disjoint variants. Require finite values, nonblank units, source and kind-specific explanation. Reject coercion, duplicate keys and collisions after ID expansion. Allocate IDs in code or permit only short local IDs. |
 | Openings, routes and answers | Relevant note, eligible choice or answer | Bind recipients and question IDs from the schedule where fixed. Remove unavailable actions and unused payloads. Forward answer citations through the inbox alongside the text. |
 | Decision | Findings and typed actions linked to the required issues | Derive label, effect, required coverage and speaker list. Copy stance from the latest accepted final answer or position. A chair must never invent a stance for someone who only answered a routed question. |
@@ -126,7 +126,7 @@ When there are no eligible rows, code can supply the empty list directly. If the
 
 #### Remove the dependence on perfect prose
 
-Use the pack to define common constraint IDs, evidence types, permitted actions and short, reviewed display text. Add a generic engine rule for each recurring pattern. The model selects what applies. Code can then render the exact wording without editing an agent's answer. For example, for a missing test the model selects a test reference, stage and affected issue. The renderer uses the test's display name, the stage and the existing action frame. It never has to extract a condition from a sentence.
+Use an environment document (markdown or CSV) to define common constraint IDs, evidence types, permitted actions and short, reviewed display text. Add a generic engine rule for each recurring pattern. The model selects what applies. Code can then render the exact wording without editing an agent's answer. For example, for a missing test the model selects a test reference, stage and affected issue. The renderer uses the test's display name, the stage and the existing action frame. It never has to extract a condition from a sentence.
 
 | Situation | Deterministic behavior |
 |---|---|
@@ -169,7 +169,7 @@ The current phase stop rule checks for `open` blockers. The label also considers
 
 ### 5. Protect evidence and the published files
 
-**Grounding.** The current `_fact_errors` checks a filename or an idea-text prefix. A model can cite a real file containing no relevant value. Bind facts to the input or a pack location with a stable reference, measure and unit. Keep the generic resolver in code and the meaning of columns and comparable product groups in the pack. Model-selected references need both existence and type checks. Mark verification depth in the trace.
+**Grounding.** The current `_fact_errors` checks a filename or an idea-text prefix. A model can cite a real file containing no relevant value. Bind facts to the input or a document location with a stable reference, measure and unit. Keep the generic resolver in code and the meaning of columns and comparable product groups in the environment's documents. Model-selected references need both existence and type checks. Mark verification depth in the trace.
 
 **Pending decisions.** The handoff deferred automated row/value verification and financial calculations. Keep them separate from retry removal. Until approved, require manual evidence checks for delivery where the source content is unverified. Do not describe a path check as proof. With approval, resolve CSV values and units from exact rows, verify text spans, and derive conversions and payback only from compatible, available inputs. Cover absent exchange rates, mixed pack bases and nonpositive contribution margins. Record the inputs and derivation.
 

@@ -1,6 +1,6 @@
 # Handoff
 
-Status as of **15.12.2026**. Deadline **16.12.2026** (we aim for 15.12). Written for whoever works on the system next, a person or a new session.
+Status as of **16.12.2026**. Deadline **16.12.2026** (we aim for 15.12). Written for whoever works on the system next, a person or a new session.
 
 This page is the starting point: where the work stands, what is done, what still has to be checked, and what should be optimized. The full log of 12.–14.12, with every run, finding and fix and the reasons behind each decision, is in [handoff-history.md](handoff-history.md). How the system works is in the other [docs](README.md).
 
@@ -16,7 +16,7 @@ Read [CLAUDE.md](../CLAUDE.md) first: its hard rules apply to everything below.
   - the **environment**, the company's reference documents, pushed once with `PUT /environment`;
   - the **manager's prompt**: the idea in prose, plus optional team notes and text attachments, sent with `POST /runs`.
 
-  People write markdown or CSV only; JSON is only the HTTP envelope. The guided [pack.yaml](../domain_packs/bentonite/pack.yaml) is optional. On 14.12 the user asked for the latest run to be done **with the documents only, without `pack.yaml`**. Ask whether that also holds for the deliverable runs.
+  People write markdown or CSV only; JSON is only the HTTP envelope. **There is no team configuration file any more** (16.12, see [Domain packs removed](#domain-packs-removed-1612)): the team is shaped only by the manager's team notes (prose) and the attachments. The bentonite pack's content survives as optional team notes, [team_notes/bentonite.md](../team_notes/bentonite.md).
 - **Every run bootstraps its own team** from the environment and the prompt. The inputs to be judged (the product profiles, `data/05_sample_inputs.md`, `data/README.md`) never enter the environment, and the server refuses a run whose prompt is inside an environment document.
 - **Code runs the process.** Agents speak one at a time, in phases: intake, screen, debate, verdict, plan. The chair moderates and code checks each of its choices. **Code sets the verdict label from the issue list**; the chair writes the reasons and changes around it.
 - **The models.** All runs so far used the free *smoke* profile (`AGENT_MODEL_PROFILE=smoke`, model `meta/muse-ember-1.1:free`; the creator is `deepseek/deepseek-v4.1-flash-1017`). The paid *dev* profile has not been run with the current code.
@@ -30,7 +30,19 @@ Everything after `02d2c03` (13.12) was committed on 16.12, in the commit after i
 - the benchmark fixes;
 - this handoff, with the old log moved to `handoff-history.md`.
 
+The removal of the domain packs (16.12, below) is committed on the branch `remove-domain-packs`.
+
 The user asks before every commit, so ask before committing.
+
+### Domain packs removed (16.12)
+
+The user decided that the team is shaped through the prompt and the attachments only, so the guided `pack.yaml` and `domain_packs/` are gone:
+
+- **Removed from the code:** `PACK_ENTRY`, `parse_pack`, `TeamHints`, `RequiredRole`, `parse_team_hints`, `parse_phase_settings`, the pinned phases, the pack's sources and shared sources, the pack's `instructions` and the plan owners a pack fixed (`fixed_owners`). `Environment` holds only its files; `GET /environment` returns `environment_id`, `name` and `paths`, and `PUT /environment` no longer returns `guided`. A `pack.yaml` pushed now is refused like any non-text file (422). The `--pack` option of the three scripts is gone.
+- **Fixed in code instead:** 4 to 7 agents (`MIN_AGENTS`, `MAX_AGENTS`), `chair` and `critic` always required (`BUILTIN_ROLES`), the caps at their `PhaseSettings` defaults, the plan owners from the roster only.
+- **The bentonite pack's content** is now prose in [team_notes/bentonite.md](../team_notes/bentonite.md): the five experts with their ids, phases and primary files, every plan owner, and the old `instructions`. Pass it with `--team-notes @team_notes/bentonite.md`. Code no longer enforces any of it; the creator follows it where the rules allow and reports what it did not follow.
+- **Not changed:** the run's bundle is still called `Pack` (`pack_id`, `pack.py`), because the name is in state.json and the outputs; it is no longer a file anyone writes.
+- Tests: 72 offline tests pass (the pack tests were rewritten for the new behaviour). Not run with real models yet (see [Still to do](#still-to-do)).
 
 ### Latest runs (gitignored, under `outputs/dev/`)
 
@@ -73,8 +85,8 @@ The 15.12 runs used the `smoke` profile (agents on the free model) and a manager
 | Area | State | Where |
 |---|---|---|
 | Speaking model | Sequential and chair-led, with questions routed by a decision model (the chair routes when unsure) and caps per phase | [speaking-model.md](speaking-model.md), [run-lifecycle.md](run-lifecycle.md) |
-| Inputs | `PUT /environment`, `POST /runs` with prompt, team notes and attachments; leak guard; optional `pack.yaml` | [environment-and-prompt.md](environment-and-prompt.md) |
-| Bootstrap | One team per run; speaking order, plan owners and sources set by the creator and checked by code; the creator reads the team guidance ([config/team_guidance.md](../config/team_guidance.md)) and must name an expert for each area it lists, safety and regulation included (`coverage`); `ROSTER_CONTRACT = 2026-12-13.merge-duplicates` | [bootstrap.md](bootstrap.md) |
+| Inputs | `PUT /environment`, `POST /runs` with prompt, team notes and attachments; leak guard; no team configuration file (removed 16.12) | [environment-and-prompt.md](environment-and-prompt.md) |
+| Bootstrap | One team per run; speaking order, plan owners and sources set by the creator and checked by code; the creator reads the team guidance ([config/team_guidance.md](../config/team_guidance.md)) and must name an expert for each area it lists, safety and regulation included (`coverage`); `ROSTER_CONTRACT = 2026-12-15.sales-volume` | [bootstrap.md](bootstrap.md) |
 | Screen | Checks per expert, each in its own area, one check per constraint. Code opens one issue per failed or unknown check (blocking or minor by the expert's `would_stop_idea`, which counts only properties the use depends on). The critic confirms fails and merges one finding seen by two screeners | [run-lifecycle.md](run-lifecycle.md#screen) |
 | Debate and verdict | Issues with statuses. The critic's final review settles them, merges repeats (`duplicates`) and must give at least one reason. Code sets the label. The chair's reasons cite each issue once; a reason that rules the idea out rests on a fact or inference | [run-lifecycle.md](run-lifecycle.md), [turn-layer.md](turn-layer.md) |
 | Plan | Typed plan fields with owners; money estimates may rest on general industry knowledge, labelled as such; every figure is a labelled number | [run-lifecycle.md](run-lifecycle.md#plan) |
@@ -99,7 +111,7 @@ The 15.12 runs used the `smoke` profile (agents on the free model) and a manager
 
 1. **Deliverable setup:**
    - which model profile to use (smoke is free but weak; dev is paid);
-   - whether to use `pack.yaml` or the documents only.
+   - whether to pass the bentonite team notes ([team_notes/bentonite.md](../team_notes/bentonite.md)) or run on the documents only. (Decided 16.12: no `pack.yaml`; it was removed.)
 2. **Plan money questions** (open since 13.12):
    - whether `price_per_unit` must always be the producer (ex-works) price;
    - whether a plan-phase problem, such as CAPEX over the idea's own limit, may change the label (today it cannot).
@@ -143,7 +155,7 @@ All five proposals, approved by the user, are built and were rerun on three prom
 The user asked for general fixes to the four problems bench 1512i showed, then approved them. Tested offline (72 tests) and rerun on sample C, P02, P01 and P05 (bench-1512j in the run table): C still ends at the screen, P02 reaches the debate and a plan, every payback is worked out by code from a demand-based volume, and no superseded number reaches the outputs. The plan critic merged no issue in these runs, so fix 4 is tested offline only.
 
 1. **A spec the company can change does not end the run at the screen.** Code fails the screen only on a `fail` check whose `would_stop_idea` is true (P02's own screener had marked its 90 µm against 40 µm fail false); any other fail stays a blocking issue for the debate. The critic's fail review has a new field, `fixable_by_change`, and code confirms a fail only when `confirmed` is true and `fixable_by_change` is false. The critic's task says that a gap between the product's own specification and a standard is met by changing the specification when the listed or buyable equipment can make it.
-2. **Code works out the money.** A new plan field, `sales_volume` (units sold per year or month: demand, never the capacity target), replaces `payback_months`. Code computes the payback as CAPEX / ((price − cost) × sales volume) × 12 ([money.py](../src/tai/run/money.py)), or writes it `missing` with the reason. Before that, code checks that the cost is per the price's unit and in its currency, that the volume counts the price's unit per year or month (`t/year` converts against a price per kg), and that CAPEX is in the price's currency. A sales volume that cites the capacity target or equals it is sent back. These are `soft:` problems, reported to whoever sets either field. The brief's table has a sales-volume row, and the "how far" line says "not worked out (…)" when code could not compute the payback. `ROSTER_CONTRACT` is now `2026-12-15.sales-volume`, and the bentonite pack gives `sales_volume` to `market_pricing`.
+2. **Code works out the money.** A new plan field, `sales_volume` (units sold per year or month: demand, never the capacity target), replaces `payback_months`. Code computes the payback as CAPEX / ((price − cost) × sales volume) × 12 ([money.py](../src/tai/run/money.py)), or writes it `missing` with the reason. Before that, code checks that the cost is per the price's unit and in its currency, that the volume counts the price's unit per year or month (`t/year` converts against a price per kg), and that CAPEX is in the price's currency. A sales volume that cites the capacity target or equals it is sent back. These are `soft:` problems, reported to whoever sets either field. The brief's table has a sales-volume row, and the "how far" line says "not worked out (…)" when code could not compute the payback. `ROSTER_CONTRACT` is now `2026-12-15.sales-volume`, and the bentonite pack (removed 16.12; now the team notes) gives `sales_volume` to `market_pricing`.
 3. **A plan field set again supersedes its old number.** Code keeps each plan field's latest value (`RunState.plan_fields`). When a revision puts a new number in a field, the old number is corrected by it (`replaced_by`), within one unit, and a fact only by a fact. P05's superseded payback and its cost recorded twice would no longer reach plan.json.
 4. **The plan critic merges repeats.** Both plan reviews get the issues still standing from before the plan, with the rule to cite them rather than open them again, and may give `duplicates`. Only an issue opened in the plan can be merged, into the earlier one, which keeps its severity.
 5. **Small:** the brief writes "1 mat/pack" (a count of one in the singular) and large values with thousands separators.
@@ -233,9 +245,10 @@ In order:
 1. Get the user's decisions above, at least 0 and 1.
 2. Done on 15.12: samples A (bench-1512g) and B (bench-1512h) ran with all fixes. Left from them: a capacity target first given in `t` (2 retries in each of 1512f and 1512h), a consequence raised as its own blocking issue ("Payback and margin cannot be assessed" next to the cost and line-price gaps), cost per unit in `USD/bag` next to a price in `USD/5 kg bag`.
 3. Write the README section on adding an agent. The bench-1512i problems are fixed (offline, 72 tests; see [Built after bench 1512i](#built-after-bench-1512i)); left from that bench: the brief's cost and price may still name the unit differently (`USD/pack` against `USD/100 g pack`; code accepts the same last word), and an expert may lean `not_valid` on missing data alone (not checked).
-4. **Deliverable runs:** ideas A, B, C and P01–P09 with `--deliver`, on the profile the user picks. Commit the four files in each `outputs/<input_id>/`; `trace/` stays gitignored because `state.json` quotes the confidential data.
-5. Run the repeatability check and write its explanation.
-6. If time allows: optimizations 2–4.
+4. **One real-model run with the team notes** (since the domain packs were removed, 16.12): bootstrap with `--team-notes @team_notes/bentonite.md` and check that the creator gives the five experts, their phases, sources and plan owners, or reports in `team_notes_not_followed` why not.
+5. **Deliverable runs:** ideas A, B, C and P01–P09 with `--deliver`, on the profile the user picks. Commit the four files in each `outputs/<input_id>/`; `trace/` stays gitignored because `state.json` quotes the confidential data.
+6. Run the repeatability check and write its explanation. Without the pack, nothing in code keeps the team the same between runs; only the team notes do.
+7. If time allows: optimizations 2–4.
 
 ## How to run
 
@@ -244,14 +257,14 @@ set -a; source .env; set +a      # OPENROUTER_API_KEY, AGENT_CREATOR_MODEL, AGEN
 uv run pytest                    # offline, no API calls
 
 # CLI. The environment defaults to data/02_raw_material.md, data/03_equipment, data/04_market.
-# Leave out --pack for the documents only; add --pack domain_packs/bentonite for the guided pack.yaml.
+# Add --team-notes @team_notes/bentonite.md for the five usual bentonite experts.
 uv run python scripts/run_idea.py --idea sample:C
 uv run python scripts/run_idea.py --idea sample:B --team-notes "I want a pet-retail channel expert"
 uv run python scripts/run_idea.py --idea P01 --deliver   # writes outputs/P01/ (+ trace/, gitignored)
 
 # Server. Runs go to TAI_RUNS_DIR (default outputs/dev).
 TAI_RUNS_DIR=outputs/dev/<folder> uv run uvicorn tai.api.app:app --port 8000
-uv run python scripts/push_environment.py               # the documents only; add --pack domain_packs/bentonite for pack.yaml
+uv run python scripts/push_environment.py --name bentonite  # the documents only
 curl -X POST localhost:8000/runs -H 'content-type: application/json' -d '{"prompt": "...", "input_id": "P06"}'
 curl localhost:8000/runs/<run_id>                        # status; the files are in the run directory
 ```

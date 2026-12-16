@@ -110,7 +110,7 @@ Risk: genuinely unknowable ideas end up `valid` or `not_valid` too easily. Keep 
 
 **Now:** the [`RULES`](../src/tai/run/context.py#L17) say "Do not invent facts, suppliers, prices or figures". Read alongside each system prompt's "forbid inventing figures", agents treat `assumption` as forbidden: there is 1 assumption in all 12 runs. `unit_economics` therefore has nothing to compute and votes `conditional` with 3–6 blocking issues.
 
-**Change:** say plainly that an `assumption` with a stated basis is allowed, and is expected for scenario economics (ranges, a sensitivity analysis on price or yield), and that it must never be presented as a fact. This could apply only to the economics step texts, or to roles named in the pack's `instructions`. The bare-number guard and number labelling make assumptions visible in the outputs, so the hard rule still holds.
+**Change:** say plainly that an `assumption` with a stated basis is allowed, and is expected for scenario economics (ranges, a sensitivity analysis on price or yield), and that it must never be presented as a fact. This could apply only to the economics step texts, or to roles the manager's team notes name. The bare-number guard and number labelling make assumptions visible in the outputs, so the hard rule still holds.
 
 ## 8. Critic structure and re-review
 

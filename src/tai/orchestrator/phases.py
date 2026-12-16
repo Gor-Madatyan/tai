@@ -17,16 +17,14 @@ Membership:
 Agents speak one at a time. The chair opens screen, debate and plan, moderates after every turn
 in debate and plan, and decides the verdict. See docs/speaking-model.md.
 
-Caps have code defaults and hard ceilings. A pack can change them inside the ceilings with an
-optional `phases:` section in pack.yaml (see PhaseSettings).
+Caps are code defaults inside hard ceilings (see PhaseSettings).
 """
 
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Literal
 
-import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CHAIR_ID = "chair"
 CRITIC_ID = "critic"
@@ -48,8 +46,7 @@ class PhaseId(StrEnum):
 VerdictLabel = Literal["valid", "valid_with_changes", "not_valid"]
 
 # The plan fields (plan.json, as the brief lists them, plus `quality_checks`). Each is owned by
-# one planner (the roster's `plan_owners`, set by the creator; a guided pack.yaml may fix some in
-# `phases.plan.owners`), which fills it in its section; code assembles plan.json from the
+# one planner (the roster's `plan_owners`, set by the creator), which fills it in its section; code assembles plan.json from the
 # sections. A field nobody delivers is written as missing.
 PLAN_FIELDS: tuple[str, ...] = (
     "process_steps", "equipment", "capacity_target", "quality_checks",
@@ -201,7 +198,7 @@ def next_phase(
             return None
 
 
-# --- caps (pack.yaml `phases:`) ----------------------------------------------------------------
+# --- caps --------------------------------------------------------------------------------------
 
 HARD_MAX_TURNS_PER_AGENT = 30
 HARD_MAX_REQUEST_DEPTH = 3
@@ -247,9 +244,8 @@ class PlanSettings(_Strict):
     owners: dict[str, str] = Field(
         default_factory=dict,
         description=(
-            "Plan field -> id of the expert that fills it (one of PLAN_FIELDS). In pack.yaml: the owners the "
-            "pack fixes, which win over the creator's. In a run's pack: every owner (the roster's plan_owners "
-            "with the pack's winning). An owner always plans; a field nobody delivers is written as missing."
+            "Plan field -> id of the expert that fills it (one of PLAN_FIELDS), from the roster's plan_owners. "
+            "An owner always plans; a field nobody delivers is written as missing."
         ),
     )
 
@@ -269,7 +265,7 @@ class PlanSettings(_Strict):
 
 
 class PhaseSettings(_Strict):
-    """Optional `phases:` section of pack.yaml. Everything has a default; ceilings are hard."""
+    """A run's caps and plan owners. The caps are code defaults; the ceilings are hard."""
 
     max_turns_per_agent: int = Field(
         15, ge=1, le=HARD_MAX_TURNS_PER_AGENT,
@@ -287,22 +283,6 @@ class PhaseSettings(_Strict):
 
     def max_turns(self, phase: PhaseId) -> int:
         return getattr(self, phase.value).max_turns
-
-
-def parse_phase_settings(pack_yaml: str) -> PhaseSettings:
-    """Read the `phases:` section of pack.yaml. Raises ValueError with a readable message."""
-    try:
-        doc: Any = yaml.safe_load(pack_yaml)
-    except yaml.YAMLError as e:
-        raise ValueError(f"pack.yaml is not valid YAML: {e}") from None
-    if doc is None:
-        doc = {}
-    if not isinstance(doc, dict):
-        raise ValueError("pack.yaml must be a mapping at the top level")
-    try:
-        return PhaseSettings.model_validate(doc.get("phases") or {})
-    except ValidationError as e:
-        raise ValueError(f"pack.yaml `phases` section is invalid: {e}") from None
 
 
 # --- text for the agent creator ----------------------------------------------------------------

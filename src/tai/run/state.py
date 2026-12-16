@@ -849,7 +849,7 @@ class RunState(BaseModel):
         errors: list[str] = []
         for k, eq in enumerate(section.get("equipment", [])):
             data_id = (eq["data_id"] or "").strip()
-            if data_id and rules.files and not any(data_id in text for p, text in rules.files.items() if p != "pack.yaml"):
+            if data_id and rules.files and not any(data_id in text for text in rules.files.values()):
                 errors.append(f"section.equipment[{k}].data_id {data_id!r} is not in the data; use null for a machine the data does not list")
             elif not data_id and rules.files and (ids := listed_ids(eq["name"], rules.files)):
                 errors.append(

@@ -25,7 +25,7 @@ The server will not start if `AGENT_CREATOR_MODEL` is missing or the catalog can
 
 Run the server and open `/docs` for the full OpenAPI schema.
 
-Two inputs, two endpoints. The **environment** is the company's reference documents: what every idea is judged against. It is pushed once and kept. The **prompt** is what a manager asks: the idea to judge, in prose, with optional notes on the team and optional text attachments. Every run bootstraps its own team from both. People write only text: markdown, and CSV or plain text for data. JSON is only the HTTP envelope. A guided `pack.yaml` is optional. Design and rules: [docs/environment-and-prompt.md](docs/environment-and-prompt.md).
+Two inputs, two endpoints. The **environment** is the company's reference documents: what every idea is judged against. It is pushed once and kept. The **prompt** is what a manager asks: the idea to judge, in prose, with optional notes on the team and optional text attachments. Every run bootstraps its own team from both. People write only text: markdown, and CSV or plain text for data. JSON is only the HTTP envelope. There is no team configuration file: what the team should look like is said in the team notes. Design and rules: [docs/environment-and-prompt.md](docs/environment-and-prompt.md).
 
 ### `PUT /environment`: load the environment
 
@@ -36,8 +36,7 @@ The server keeps one active environment in memory. Pushing one replaces the old 
   "name": "bentonite",
   "files": {
     "data/02_raw_material.md": "# Raw material\n...",
-    "data/04_market/markets.csv": "market,size,...\n...",
-    "pack.yaml": "team:\n  ..."
+    "data/04_market/markets.csv": "market,size,...\n..."
   }
 }
 ```
@@ -45,60 +44,42 @@ The server keeps one active environment in memory. Pushing one replaces the old 
 | Field   | Type                     | Rules |
 |---------|--------------------------|-------|
 | `name`  | string                   | Display name. It does not affect `environment_id`. |
-| `files` | object: path -> contents | Each value is the file's full UTF-8 text. Documents end in `.md`, `.csv` or `.txt`. An optional `pack.yaml` at the root makes the setup **guided** (see below). At least one document. |
+| `files` | object: path -> contents | Each value is the file's full UTF-8 text. Documents end in `.md`, `.csv` or `.txt`. At least one document. |
 
 Path rules (any violation returns `422`): relative, with `/` as the separator (no leading `/`, no backslashes), no `..` segments, not empty, not under `attachments/` (reserved for the files attached to a prompt). Directories are implied by the paths.
 
-Response: `{"environment_id": "sha256:…", "name": "bentonite", "files": 8, "guided": true}`. `environment_id` is the SHA-256 of `files` serialised as canonical JSON (sorted keys, no whitespace).
+Response: `{"environment_id": "sha256:…", "name": "bentonite", "files": 7}`. `environment_id` is the SHA-256 of `files` serialised as canonical JSON (sorted keys, no whitespace).
 
 **The environment must not hold the inputs to be judged.** Product profiles, test ideas, and anything that says what a good answer is would reach every agent as reference data. The server refuses a run whose prompt is found in an environment document (see `POST /runs`).
 
-`GET /environment` returns `environment_id`, `name`, the sorted `paths`, `guided`, the required role ids, the team size bounds and the plan field owners the pack fixes. `404` if none is loaded.
+`GET /environment` returns `environment_id`, `name` and the sorted `paths`. `404` if none is loaded.
 
 #### Pushing the bentonite environment
 
 ```
-uv run python scripts/push_environment.py --pack domain_packs/bentonite [--server URL]
+uv run python scripts/push_environment.py --name bentonite [--server URL]
 ```
 
-With no paths, the script sends the bentonite environment: `data/02_raw_material.md`, `data/03_equipment/` and `data/04_market/`, plus the folder's `pack.yaml`. It never sends `data/01_product_profiles/` or `data/05_sample_inputs.md`, which are inputs, or `data/README.md`, which describes the inputs and says that one sample is a trap. Other environments: `push_environment.py notes/clay.md notes/market/` (files or folders, relative paths, sent as given). The `data/` folder is never stored in git.
+With no paths, the script sends the bentonite environment: `data/02_raw_material.md`, `data/03_equipment/` and `data/04_market/`. It never sends `data/01_product_profiles/` or `data/05_sample_inputs.md`, which are inputs, or `data/README.md`, which describes the inputs and says that one sample is a trap. Other environments: `push_environment.py notes/clay.md notes/market/` (files or folders, relative paths, sent as given). The `data/` folder is never stored in git.
 
-#### The guided pack (`pack.yaml`, optional)
+#### Shaping the team
 
-Without `pack.yaml`, the creator designs the whole team from the documents, the prompt and the manager's notes, within code defaults (4 to 7 agents). With it, the pack author fixes what must hold for every run. An invalid section returns `422`.
-
-```yaml
-team:
-  min_agents: 4          # default 4, and at least 4 (chair + critic + 2 debaters)
-  max_agents: 7          # default 7, hard cap 12
-  required_roles:        # agents that must exist with exactly these ids
-    - id: critic
-      description: Finds weak assumptions and missing data
-    - id: raw_material
-      description: Judges whether our clay can meet the product's properties
-      phases: [screen, debate, plan]   # optional: pins its phases; chair/critic cannot be pinned
-      sources: [data/02_raw_material.md, data/03_equipment/]  # optional: its primary files
-  shared_sources: [data/02_raw_material.md]  # optional: primary files of every agent
-  instructions: |        # free-text guidance for the creator
-    Prefer an agent dedicated to raw-material quality.
-```
-
-A `sources` pattern (an exact path, or a prefix ending in `/`) that matches no document returns `422`. `pack.yaml` can also set the caps and fix plan field owners (see [Phases](#phases)).
+There is no team configuration file. The creator designs the team from the documents, the team guidance, the prompt and the manager's notes, within code limits: 4 to 7 agents, chair and critic always included. To ask for particular experts, ids, phases, primary files or plan field owners, say so in prose in `team_notes`; to give the team extra reference data for one run, attach it. The creator follows the notes where the rules allow and lists every note it did not follow, with the reason, in the roster (`team_notes_not_followed`). For the bentonite environment, [team_notes/bentonite.md](team_notes/bentonite.md) (optional) asks, in prose, for the five experts and plan owners the old guided `pack.yaml` fixed. The creator is not deterministic, so the team can still differ between runs; notes that name the roles and ids are what keep it stable.
 
 #### Bootstrap (at the start of every run)
 
-`AGENT_CREATOR_MODEL` reads every environment document, `pack.yaml`, the attachments, the prompt and the manager's notes on the team, and designs the team. For each agent it picks an id, a name, a role, a model from the catalog, `max_tokens`, `reasoning_effort` (low, medium or high), a self-contained system prompt, the phases it takes part in and its primary files (`sources`). It also gives the speaking order per phase, the owner of every plan field, and the manager's notes it did not follow, each with the reason. Bootstrap usually takes 30–90 s and is the run's first step.
+`AGENT_CREATOR_MODEL` reads every environment document, the attachments, the prompt and the manager's notes on the team, and designs the team. For each agent it picks an id, a name, a role, a model from the catalog, `max_tokens`, `reasoning_effort` (low, medium or high), a self-contained system prompt, the phases it takes part in and its primary files (`sources`). It also gives the speaking order per phase, the owner of every plan field, and the manager's notes it did not follow, each with the reason. Bootstrap usually takes 30–90 s and is the run's first step.
 
 Code checks the result: the agent count, unique snake_case ids, required roles present, models in the catalog, `max_tokens` at most 32000, prompts that are not too short and name no verdict label, the speaking order, at least 128K context for the chair's and the critic's models, a plan owner tagged into the plan for every field, and `sources` that match documents. If a check fails, the errors go back to the creator, up to 3 attempts. An empty or cut-off creator response (its output is capped at 32K tokens) is retried with a new seed. Because reasoning tokens count toward `max_tokens`, code raises any agent's `max_tokens` to a floor for its reasoning effort: 4000 for low, 8000 for medium, 12000 for high. If bootstrap still fails, the run fails (`status` `failed`, `phase` `bootstrap`, `error` "bootstrap failed: …").
 
-Every team has two built-in agents, added to `required_roles` even when the pack doesn't list them. A pack can list either one to reword its description, but cannot remove it. Both count toward `max_agents`.
+Every team has two built-in agents. The team notes cannot remove them or change their jobs. Both count toward the 7-agent limit.
 
 - `chair` runs the process and adds no facts of its own. It writes the structured brief, opens every phase, moderates the debate and the plan after every turn (what each agent is told, who answers a question, whom to skip, when a phase ends), writes the verdict's reasons, changes and positions (code sets the label), and writes the plan summary (code assembles the plan).
 - `critic` does not judge the idea itself. It sees every turn and reviews the other agents' outputs for weak assumptions, missing data, unsourced numbers and contradictions, and gives a final opinion on the verdict.
 
 The creator tags every other agent (an *expert*) with the phases it takes part in, and gives the order in which the experts speak in each phase (`order` in the roster). Code fixes the phases of `chair` and `critic`. See [Phases](#phases).
 
-Agents have no tools. Every agent gets every document (the environment's and the attachments, not `pack.yaml`), once, in the first message of its conversation. `shared_sources` and the agent's own `sources` name its **primary files**, its own area; for a required role with `sources`, the pack's win over the creator's. The creator is not deterministic, so the team can differ between runs; a guided pack's `team:` section is what keeps it stable.
+Agents have no tools. Every agent gets every document (the environment's and the attachments), once, in the first message of its conversation. An expert's `sources` name its **primary files**, its own area, as the creator chose them; chair and critic have none.
 
 #### Phases
 
@@ -117,7 +98,7 @@ intake -> screen -+-> debate -> verdict -+-> plan -> end
 | `verdict` | chair + critic (+ debate experts for the final question) | critic's final opinion -> chair's final question -> experts answer -> code sets the label -> chair writes reasons, changes, positions | not_valid ends the run | `verdict.json` |
 | `plan`    | chair + ≥1 tagged expert + critic | chair opens -> each planner fills its plan fields, in order (moderated) -> critic review -> revise (×`max_revisions`) -> critic re-review -> chair summary; code assembles | | `plan.json` |
 
-Agents speak one at a time, except the screen checks and the answers to the chair's final question, which are independent and run at the same time. Experts know only the chair: they ask it questions (`ask_chair`), and it routes each question to the agent best placed to answer, with the decision model above the threshold. Verdict labels are the brief's: `valid`, `valid_with_changes` and `not_valid`. There are no votes, and the chair does not choose the label either: **code sets it from the issue list**, so the same record always gives the same verdict.
+Agents speak one at a time, except the debaters' answers to the chair's final question, which are independent and run at the same time. Experts know only the chair: they ask it questions (`ask_chair`), and it routes each question to the agent best placed to answer, with the decision model above the threshold. Verdict labels are the brief's: `valid`, `valid_with_changes` and `not_valid`. There are no votes, and the chair does not choose the label either: **code sets it from the issue list**, so the same record always gives the same verdict.
 
 - `not_valid`: a confirmed screen fail, or a blocking issue marked `infeasible` (its cited facts show no change can fix it).
 - `valid_with_changes`: a blocking issue still stands that a change, test, quote or figure could settle.
@@ -125,27 +106,23 @@ Agents speak one at a time, except the screen checks and the answers to the chai
 
 Missing data is a `data_gap`, never `infeasible`. The chair then writes the reasons, the changes needed (typed: lab test, supplier quote, ...) and every debate expert's final position. Code checks that the reasons and changes cover the standing issues, and that their texts are plain: no verdict words, ids, hedging or uncited figures. See [docs/speaking-model.md](docs/speaking-model.md) and [docs/turn-layer.md](docs/turn-layer.md#checking-a-reply).
 
-The caps live in an optional `phases:` section of `pack.yaml`. Code has defaults and hard ceilings. An invalid section returns `422`.
+The caps are code defaults inside hard ceilings ([phases.py](src/tai/orchestrator/phases.py), `PhaseSettings`); nothing in a run's input changes them.
 
-```yaml
-phases:
-  max_turns_per_agent: 15  # per agent per phase (the chair is exempt), default 15, ceiling 30
-  max_request_depth: 2     # questions to the chair: 1 = no nested question; default 2, ceiling 3
-  intake:  { max_turns: 2 }                     # ceiling 10
-  screen:  { max_turns: 8, parallel: true }     # ceiling 20; false runs the checks one by one
-  debate:  { max_rounds: 3, max_turns: 150 }    # passes ceiling 5, turns ceiling 250
-  verdict: { max_turns: 12 }                    # ceiling 20
-  plan:
-    max_revisions: 1                            # ceiling 2
-    max_turns: 100                              # ceiling 200
-    owners:                                     # plan field -> the expert that fills it
-      process_steps: process_equipment
-      capex: unit_economics                     # ... one entry per field you want filled
-```
+| Cap | Default | Ceiling |
+|-----|---------|---------|
+| turns per agent per phase (the chair is exempt) | 15 | 30 |
+| question depth (1 = no nested question) | 2 | 3 |
+| intake turns | 2 | 10 |
+| screen turns | 8 | 20 |
+| debate passes / turns | 3 / 150 | 5 / 250 |
+| verdict turns | 12 | 20 |
+| plan revise rounds / turns | 1 / 100 | 2 / 200 |
+
+The screen checks run one by one (`screen.parallel` is off).
 
 Phase caps count every turn, the chair's moderation turns included.
 
-Each plan field has one expert as owner. The fields are `process_steps`, `equipment`, `capacity_target`, `quality_checks`, `packaging_format`, `claims`, `price_per_unit`, `competitor_prices`, `sales_volume`, `cost_per_unit` and `capex`. There is no payback field: code works the payback out from the price, sales volume, cost and CAPEX, and the planners give those in units that fit together (see below). The creator gives every field an owner tagged into the plan (`plan_owners` in the roster). A field `plan.owners` names in `pack.yaml` keeps the pack's owner. An owner always takes part in the plan phase. A field whose owner delivers nothing is written as `missing`. The bentonite pack fixes every owner: see [domain_packs/bentonite/pack.yaml](domain_packs/bentonite/pack.yaml).
+Each plan field has one expert as owner. The fields are `process_steps`, `equipment`, `capacity_target`, `quality_checks`, `packaging_format`, `claims`, `price_per_unit`, `competitor_prices`, `sales_volume`, `cost_per_unit` and `capex`. There is no payback field: code works the payback out from the price, sales volume, cost and CAPEX, and the planners give those in units that fit together (see below). The creator gives every field an owner tagged into the plan (`plan_owners` in the roster); the team notes can ask for particular owners. An owner always takes part in the plan phase. A field whose owner delivers nothing is written as `missing`. The optional bentonite team notes ask for an owner for every field: see [team_notes/bentonite.md](team_notes/bentonite.md).
 
 ### Runs: `POST /runs` and `GET /runs/{run_id}`
 
@@ -187,14 +164,14 @@ Every number is an object `{id, label, value, unit, kind, source}`, plus `how` (
 From the command line:
 
 ```
-uv run python scripts/run_idea.py --pack domain_packs/bentonite --idea sample:C                 # bootstrap, then run
-uv run python scripts/run_idea.py --pack domain_packs/bentonite --roster roster.json --idea P01 # reuse a roster (dev only)
-uv run python scripts/run_idea.py --pack domain_packs/bentonite --deliver --idea P01           # a deliverable run: outputs/P01/
-uv run python scripts/run_idea.py --pack domain_packs/bentonite --idea @idea.md \
-    --team-notes @team.md --attach quote.csv                                                    # notes and an attachment
+uv run python scripts/run_idea.py --idea sample:C                                          # bootstrap, then run
+uv run python scripts/run_idea.py --roster roster.json --idea P01                          # reuse a roster (dev only)
+uv run python scripts/run_idea.py --deliver --idea P01                                     # a deliverable run: outputs/P01/
+uv run python scripts/run_idea.py --team-notes @team_notes/bentonite.md --idea P01         # the bentonite team notes
+uv run python scripts/run_idea.py --idea @idea.md --team-notes @team.md --attach quote.csv # other notes and an attachment
 ```
 
-The environment is `--env` (default: the bentonite environment above) plus `--pack`'s `pack.yaml`. `--idea` (`sample:A|B|C`, `P01`..`P09`, `@file` or text) reads the inputs from `--data` (default `data`), never from the environment, and the script stops if the prompt is inside an environment document. Every run bootstraps its own team; `--roster` reuses one, but that team was made for another prompt, so it is for dev only.
+The environment is `--env` (default: the bentonite environment above). `--team-notes` is the manager's notes on the team (text, or `@file`); `--attach` adds a text file to the prompt (repeatable). `--idea` (`sample:A|B|C`, `P01`..`P09`, `@file` or text) reads the inputs from `--data` (default `data`), never from the environment, and the script stops if the prompt is inside an environment document. Every run bootstraps its own team; `--roster` reuses one, but that team was made for another prompt, so it is for dev only.
 
 A dev run writes everything to `outputs/dev/<run_id>/` (gitignored). A deliverable run (`--deliver`) writes the four files to `outputs/<input_id>/`, for example `outputs/P01/` or `outputs/IDEA-B/`. It puts `state.json` and `roster.json` in `outputs/<input_id>/trace/`, which is gitignored because `state.json` quotes the confidential data. The input id is derived from `--idea` (`P01`, `IDEA-B` for `sample:B`, `IDEA` for text) unless `--input-id` sets it. `state.json` is the full record, including every agent's message pool, written once, at the end of the run or when it fails. `roster.json` is the team that ran. The script prints turns, prompt and cached tokens, cost, issues by status, how questions were routed, the reasons and their effects, and how many wording or soft problems were accepted on a last attempt.
 
@@ -203,8 +180,8 @@ A dev run writes everything to `outputs/dev/<run_id>/` (gitignored). A deliverab
 In one turn, one agent speaks once and returns a JSON message: a summary, claims, labelled numbers, issues it opens or updates, at most one question for the chair (`ask_chair`), and a payload for the step, such as `brief`, `screen_check` or `position`. The chair's turns carry only a payload (an opening, a moderation, a decision...). Code checks the message against the run state, gives numbers ledger ids (`t003.n1`) and issues ids (`I2`), and appends the turn to the agent's message pool. A figure the ledger holds already (the same document row, the manager's figure, or the same value worked out from the same numbers) keeps its first id, and a number with `replaces` corrects an earlier one. An expert's turn lists the numbers and the other areas' issues recorded since its last turn. To run one turn by hand (the script saves `state.json` after the turn):
 
 ```
-uv run python scripts/run_turn.py --pack domain_packs/bentonite --save-roster roster.json --idea sample:C
-uv run python scripts/run_turn.py --pack domain_packs/bentonite --roster roster.json \
+uv run python scripts/run_turn.py --save-roster roster.json --idea sample:C
+uv run python scripts/run_turn.py --roster roster.json \
     --run outputs/dev/<run_id> --agent raw_material --phase screen --step checks
 ```
 

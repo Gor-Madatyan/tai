@@ -5,7 +5,7 @@
 
 The phase order comes from `next_phase`; this module runs the turns inside each phase (see
 docs/speaking-model.md). No two turns run at once, except the debaters' answers to the chair's
-final question, which change no issue, and the screen checks when the pack sets `screen.parallel`.
+final question, which change no issue, and the screen checks when `screen.parallel` is set.
 
     intake:  chair normalize
     screen:  chair open -> screeners' checks (in creator order, or concurrent) -> critic review

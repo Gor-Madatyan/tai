@@ -12,7 +12,6 @@ from tai.orchestrator.phases import (
     PhaseSpec,
     VerdictLabel,
     next_phase,
-    parse_phase_settings,
 )
 
 __all__ = [
@@ -29,5 +28,4 @@ __all__ = [
     "PhaseSpec",
     "VerdictLabel",
     "next_phase",
-    "parse_phase_settings",
 ]

@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from tai.bootstrap.pack import ATTACHMENTS_DIR, PACK_ENTRY, Pack
+from tai.bootstrap.pack import ATTACHMENTS_DIR, Pack
 from tai.bootstrap.roster import AgentSpec
 from tai.inference import Message, Role
 from tai.orchestrator.phases import CHAIR_ID, PHASE_BY_ID, PhaseId
@@ -117,8 +117,8 @@ EXPERT_PHASE_TEXT = {
 
 
 def documents(pack: Pack) -> list[str]:
-    """Every pack file an agent gets: all of them except pack.yaml, which names the team."""
-    return sorted(p for p in pack.files if p != PACK_ENTRY)
+    """Every document an agent gets: all of the run's files."""
+    return sorted(pack.files)
 
 
 def first_message(pack: Pack, state: RunState, agent: AgentSpec, with_brief: bool) -> str:

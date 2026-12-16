@@ -1,16 +1,16 @@
 """Run single turns by hand, without the server (dev tool for the turn layer).
 
     # bootstrap a team for sample idea C, then run its intake turn
-    uv run python scripts/run_turn.py --pack domain_packs/bentonite --idea sample:C
+    uv run python scripts/run_turn.py --idea sample:C
 
     # reuse a roster saved with --save-roster (or a run's roster.json) instead of bootstrapping
-    uv run python scripts/run_turn.py --pack domain_packs/bentonite --roster roster.json --idea sample:C
+    uv run python scripts/run_turn.py --roster roster.json --idea sample:C
 
     # more turns on an existing run: --run <dir> --agent raw_material --phase screen --step checks
     # (the script saves state.json after its turn; pools and inboxes are restored from it)
 
-The environment is --env (default: the bentonite environment, see push_environment.ENVIRONMENT)
-plus the guided pack.yaml from --pack. The prompt is --idea: `sample:A|B|C` (read from
+The environment is --env (default: the bentonite environment, see push_environment.ENVIRONMENT).
+The prompt is --idea: `sample:A|B|C` (read from
 <data>/05_sample_inputs.md), a product profile id such as `P01` (from <data>/01_product_profiles/),
 `@path/to/file`, or the text itself. The inputs are read from --data (default `data`), never put
 into the environment. --team-notes gives the manager's notes on the team (text or @file);
@@ -80,7 +80,6 @@ def text_arg(value: str | None) -> str:
 
 
 def add_input_args(ap: argparse.ArgumentParser) -> None:
-    ap.add_argument("--pack", type=Path, help="folder with the guided pack.yaml (e.g. domain_packs/bentonite)")
     ap.add_argument("--env", nargs="+", default=list(ENVIRONMENT), help="environment documents or folders (default: bentonite)")
     ap.add_argument("--data", type=Path, default=Path("data"), help="where sample:X and P01..P09 are read from")
     ap.add_argument("--team-notes", help="the manager's notes on the team: text, or @file")
@@ -91,7 +90,7 @@ def load_inputs(args: argparse.Namespace) -> tuple[Environment, str, str, str, d
     """(environment, prompt, source, team notes, attachments) from the arguments. Exits when the
     prompt is part of the environment: the agents would see the input as reference data."""
     try:
-        env = build_environment(args.pack.name if args.pack else "environment", read_environment(args.env, args.pack))
+        env = build_environment("environment", read_environment(args.env))
     except PackError as e:
         raise SystemExit(f"environment: {e}") from None
     attachments = {p.name: p.read_text(encoding="utf-8") for p in args.attach}

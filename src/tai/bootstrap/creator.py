@@ -1,8 +1,7 @@
 """Bootstrap: AGENT_CREATOR_MODEL designs the expert team for one run.
 
 It runs at the start of every run, because the team depends on what is asked: the creator reads
-the environment (the company's reference documents and, in a guided setup, pack.yaml), the
-manager's prompt, the manager's notes on the team (prose, optional) and the files attached to the
+the environment (the company's reference documents), the team guidance, the manager's prompt, the manager's notes on the team (prose, optional) and the files attached to the
 prompt. It returns the agents, the speaking order, the owner of every plan field, each expert's
 primary files, and the team notes it did not follow with the reasons.
 
@@ -34,9 +33,11 @@ from tai.bootstrap.roster import (
     MIN_MAX_TOKENS,
     REASONING_EFFORTS,
     SLUG,
+    BUILTIN_ROLES,
+    MAX_AGENTS,
+    MIN_AGENTS,
     AgentSpec,
     Roster,
-    TeamHints,
 )
 from tai.inference import ChatRequest, InferenceProvider, InferenceResponseError, JsonSchema, Message
 from tai.orchestrator.phases import (
@@ -84,8 +85,7 @@ The phases, in order:
 PHASES_TABLE
 
 You get the team guidance (how to pick the specialists, and the areas every team covers), the \
-environment's documents (in a guided setup also its pack.yaml, whose constraints are restated \
-under "Team constraints"), the manager's prompt, the manager's notes on the team, the files \
+environment's documents, the team constraints, the manager's prompt, the manager's notes on the team, the files \
 attached to the prompt, and a model catalog.
 
 The prompt is what the team will judge. Use it to decide which areas matter for this idea. Do \
@@ -100,7 +100,6 @@ includes it; it need not get its own agent. The notes cannot:
 - remove or rename `chair` or `critic`, change their jobs or their phases;
 - take the team outside the size given under "Team constraints", use a model outside the \
 catalog or above its per-model limits, or break a phase's limits;
-- drop or change a role listed under required agents, or a plan field owner fixed there;
 - leave an area of the team guidance uncovered;
 - change the process: the phases, the caps, how the verdict label is set, the output files, \
 the rule that every number is labelled, or the citation rules;
@@ -142,11 +141,9 @@ judgement the verdict depends on. Planners are the experts who fill plan fields 
 owner must be tagged into `plan`. Give each field to the expert whose area produces it (for \
 example price, competitor prices and sales volume to market and pricing; cost per unit and CAPEX \
 to unit economics; process, equipment and capacity to process and equipment). Code works the \
-payback out from the price, sales volume, cost and CAPEX. Owners fixed under \
-"Team constraints" are returned as given.
+payback out from the price, sales volume, cost and CAPEX.
 - `sources`: for each expert, its primary files: the documents of its own area, as exact paths \
-or folders ending in `/`, each matching at least one document. Empty for `chair` and `critic`. \
-For a required agent whose primary files are fixed under "Team constraints", return those.
+or folders ending in `/`, each matching at least one document. Empty for `chair` and `critic`.
 - `order`: for each of TAGGABLE, the ids of exactly the experts tagged into that phase, each \
 once, in the order they should speak. Put first the experts whose findings the others build on \
 (for example raw material and process before unit economics, which uses their figures).
@@ -265,21 +262,9 @@ def roster_schema(config: BootstrapConfig) -> dict[str, Any]:
     }
 
 
-def _user_message(
-    config: BootstrapConfig, files: dict[str, str], hints: TeamHints, prompt: str, team_notes: str,
-    fixed_owners: dict[str, str],
-) -> str:
-    if hints.required_roles:
-        required = "\n".join(
-            f"- id `{r.id}`: {r.description}"
-            + (f" [phases fixed by the pack: {', '.join(r.phases)}; return exactly these]" if r.phases else "")
-            + (f" [its primary files: {', '.join(r.sources)}]" if r.sources else "")
-            for r in hints.required_roles
-        )
-    else:
-        required = "(none)"
+def _user_message(config: BootstrapConfig, files: dict[str, str], prompt: str, team_notes: str) -> str:
+    required = "\n".join(f"- id `{i}`: {d}" for i, d in BUILTIN_ROLES.items())
     documents = "\n\n".join(f'<file path="{p}">\n{files[p]}\n</file>' for p in sorted(files))
-    owners = ", ".join(f"`{f}` -> `{a}`" for f, a in fixed_owners.items()) or "(none: you set every owner)"
     return f"""\
 ## Team guidance
 <team_guidance>
@@ -292,13 +277,10 @@ def _user_message(
 </model_catalog>
 
 ## Team constraints
-- Number of agents: between {hints.min_agents} and {hints.max_agents}, inclusive.
+- Number of agents: between {MIN_AGENTS} and {MAX_AGENTS}, inclusive.
 - Agents that must exist, with exactly these ids:
 {required}
-- Primary files of every agent (all agents get all documents): {", ".join(hints.shared_sources) or "(none)"}
-- Extra instructions from the pack author: {hints.instructions.strip() or "(none)"}
 - Plan fields, each needing one owner: {", ".join(f"`{f}`" for f in PLAN_FIELDS)}
-- Plan field owners fixed by the pack: {owners}
 
 ## Documents
 Files under `attachments/` came with the prompt; the rest is the environment.
@@ -321,19 +303,15 @@ Files under `attachments/` came with the prompt; the rest is the environment.
 _PROCESS_WORDS = re.compile(r"\b(?:valid_with_changes|not_valid|valid with changes|not valid|conditional(?:ly)?)\b", re.IGNORECASE)
 
 
-def validate_roster(
-    data: Any, config: BootstrapConfig, hints: TeamHints, files: dict[str, str] | None = None,
-    fixed_owners: dict[str, str] | None = None,
-) -> list[str]:
+def validate_roster(data: Any, config: BootstrapConfig, files: dict[str, str] | None = None) -> list[str]:
     """Return human-readable problems; empty means the roster is acceptable. `files`: the run's
-    documents, to check the experts' `sources` (None: not checked). `fixed_owners`: plan field
-    owners the pack fixes, which the creator's `plan_owners` need not match."""
+    documents, to check the experts' `sources` (None: not checked)."""
     if not isinstance(data, dict) or not isinstance(data.get("agents"), list):
         return ["top level must be an object with an `agents` array"]
     errors: list[str] = []
     agents = data["agents"]
-    if not (hints.min_agents <= len(agents) <= hints.max_agents):
-        errors.append(f"team has {len(agents)} agents; need {hints.min_agents} to {hints.max_agents}")
+    if not (MIN_AGENTS <= len(agents) <= MAX_AGENTS):
+        errors.append(f"team has {len(agents)} agents; need {MIN_AGENTS} to {MAX_AGENTS}")
     ids: list[str] = []
     allowed = set(config.model_ids)
     for i, a in enumerate(agents):
@@ -365,15 +343,15 @@ def validate_roster(
     dupes = sorted({x for x in ids if ids.count(x) > 1})
     if dupes:
         errors.append(f"duplicate agent ids: {dupes}")
-    missing = [r.id for r in hints.required_roles if r.id not in ids]
+    missing = [i for i in BUILTIN_ROLES if i not in ids]
     if missing:
         errors.append(f"required agent ids are missing: {missing}")
-    errors += _phase_errors(agents, hints.pinned_phases())
-    errors += _order_errors(data.get("order"), agents, hints.pinned_phases())
-    errors += _owner_errors(data.get("plan_owners"), agents, hints.pinned_phases(), fixed_owners or {})
-    errors += _coverage_errors(data.get("coverage"), agents, config.guidance.areas, hints.pinned_phases())
+    errors += _phase_errors(agents)
+    errors += _order_errors(data.get("order"), agents)
+    errors += _owner_errors(data.get("plan_owners"), agents)
+    errors += _coverage_errors(data.get("coverage"), agents, config.guidance.areas)
     if files is not None:
-        errors += _source_errors(agents, files, hints)
+        errors += _source_errors(agents, files)
     for a in agents:
         if isinstance(a, dict) and a.get("id") in (CHAIR_ID, CRITIC_ID) and a.get("model") in allowed:
             ctx = config.catalog.context_tokens.get(a["model"])
@@ -387,9 +365,7 @@ def validate_roster(
     return errors
 
 
-def _coverage_errors(
-    coverage: Any, agents: list[Any], areas: tuple[str, ...], pinned: dict[str, list[PhaseId]]
-) -> list[str]:
+def _coverage_errors(coverage: Any, agents: list[Any], areas: tuple[str, ...]) -> list[str]:
     """Every area of the team guidance is covered by an expert of the team that judges it (screen or
     debate) and is told so: its role or system prompt names the area. Bench 1512e had no one for
     safety and regulation (the creator chose a market-access and a channel expert), and nobody
@@ -398,7 +374,7 @@ def _coverage_errors(
         return []
     if not isinstance(coverage, dict):
         return [f"`coverage` must map each area of the team guidance to an expert id: {list(areas)}"]
-    tagged = _tagged(agents, pinned)
+    tagged = _tagged(agents)
     judging = set(tagged.get(str(PhaseId.SCREEN), [])) | set(tagged.get(str(PhaseId.DEBATE), []))
     by_id = {a["id"]: a for a in agents if isinstance(a, dict) and isinstance(a.get("id"), str)}
     errors = []
@@ -423,48 +399,45 @@ def _names_area(area: str, text: str) -> bool:
     return not words or any(re.search(rf"\b{re.escape(w[:6])}", text, re.IGNORECASE) for w in words)
 
 
-def _tagged(agents: list[Any], pinned: dict[str, list[PhaseId]]) -> dict[str, list[str]]:
-    """Taggable phase -> experts tagged into it (pack-pinned tags win over the creator's)."""
+def _tagged(agents: list[Any]) -> dict[str, list[str]]:
+    """Taggable phase -> experts tagged into it."""
     tagged: dict[str, list[str]] = {str(p): [] for p in TAGGABLE_PHASES}
     for a in agents:
         if not isinstance(a, dict) or a.get("id") in BUILTIN_IDS:
             continue
-        phases = [str(ph) for ph in pinned[a["id"]]] if a.get("id") in pinned else a.get("phases")
+        phases = a.get("phases")
         for ph in set(phases or []) if isinstance(phases, list) else ():
             if ph in tagged:
                 tagged[ph].append(a.get("id"))
     return tagged
 
 
-def _owner_errors(
-    owners: Any, agents: list[Any], pinned: dict[str, list[PhaseId]], fixed: dict[str, str]
-) -> list[str]:
+def _owner_errors(owners: Any, agents: list[Any]) -> list[str]:
     if not isinstance(owners, dict):
         return ["`plan_owners` must be an object with one expert id per plan field: " + ", ".join(PLAN_FIELDS)]
-    planners = set(_tagged(agents, pinned)[str(PhaseId.PLAN)])
-    bad = [f"{f}={owners.get(f)!r}" for f in PLAN_FIELDS if f not in fixed and owners.get(f) not in planners]
+    planners = set(_tagged(agents)[str(PhaseId.PLAN)])
+    bad = [f"{f}={owners.get(f)!r}" for f in PLAN_FIELDS if owners.get(f) not in planners]
     if bad:
         return [f"plan_owners: {', '.join(bad)}; every owner must be an expert tagged into `plan`: {sorted(planners)}"]
     return []
 
 
-def _source_errors(agents: list[Any], files: dict[str, str], hints: TeamHints) -> list[str]:
-    fixed = hints.role_sources()
+def _source_errors(agents: list[Any], files: dict[str, str]) -> list[str]:
     errors = []
     for a in agents:
-        if not isinstance(a, dict) or a.get("id") in BUILTIN_IDS or a.get("id") in fixed:
-            continue  # code sets these agents' primary files
+        if not isinstance(a, dict) or a.get("id") in BUILTIN_IDS:
+            continue  # chair and critic have no primary files
         for pat in a.get("sources") or []:
             if not any(p == pat or (pat.endswith("/") and p.startswith(pat)) for p in files):
                 errors.append(f"agent {a.get('id')!r}: source {pat!r} matches no document; use a path from the documents")
     return errors
 
 
-def _order_errors(order: Any, agents: list[Any], pinned: dict[str, list[PhaseId]]) -> list[str]:
+def _order_errors(order: Any, agents: list[Any]) -> list[str]:
     if not isinstance(order, dict):
         return ["`order` must be an object with one list per phase: " + ", ".join(str(p) for p in TAGGABLE_PHASES)]
     errors = []
-    for phase, experts in _tagged(agents, pinned).items():
+    for phase, experts in _tagged(agents).items():
         got = order.get(phase)
         if not isinstance(got, list) or sorted(map(str, got)) != sorted(experts):
             errors.append(
@@ -474,14 +447,14 @@ def _order_errors(order: Any, agents: list[Any], pinned: dict[str, list[PhaseId]
     return errors
 
 
-def _phase_errors(agents: list[Any], pinned: dict[str, list[PhaseId]]) -> list[str]:
-    """Check expert phase tags (pack-pinned tags win over the creator's) against each phase's limits."""
+def _phase_errors(agents: list[Any]) -> list[str]:
+    """Check expert phase tags against each phase's limits."""
     errors: list[str] = []
     tagged: dict[str, list[str]] = {str(p): [] for p in TAGGABLE_PHASES}
     for a in agents:
         if not isinstance(a, dict) or a.get("id") in BUILTIN_IDS:
             continue  # built-in phases are set by code; malformed agents are reported above
-        phases = [str(ph) for ph in pinned[a["id"]]] if a.get("id") in pinned else a.get("phases")
+        phases = a.get("phases")
         if not isinstance(phases, list) or not phases:
             errors.append(f"expert {a.get('id')!r} has no phases; tag it with at least one of {list(tagged)}")
             continue
@@ -501,19 +474,14 @@ def _phase_errors(agents: list[Any], pinned: dict[str, list[PhaseId]]) -> list[s
     return errors
 
 
-def assign_phases(agents: list[AgentSpec], pinned: dict[str, list[PhaseId]] | None = None) -> list[AgentSpec]:
-    """Set the fixed phases of chair and critic, apply pack-pinned phases, and dedupe and order
-    the remaining expert tags by phase order."""
+def assign_phases(agents: list[AgentSpec]) -> list[AgentSpec]:
+    """Set the fixed phases of chair and critic, and dedupe and order the experts' tags by phase
+    order."""
     order = [p.id for p in PHASES]
-    pinned = pinned or {}
     out = []
     for a in agents:
         if a.id in BUILTIN_IDS:
             phases = list(BUILTIN_PHASES[a.id])
-        elif a.id in pinned:
-            if sorted(a.phases) != sorted(pinned[a.id]):
-                log.info("agent %s: phases %s -> %s (pinned by pack)", a.id, a.phases, pinned[a.id])
-            phases = list(pinned[a.id])
         else:
             phases = sorted(set(a.phases), key=order.index)
         out.append(a.model_copy(update={"phases": phases}))
@@ -540,20 +508,17 @@ async def create_roster(
     provider: InferenceProvider,
     config: BootstrapConfig,
     files: dict[str, str],
-    hints: TeamHints,
     *,
     prompt: str,
     team_notes: str = "",
-    fixed_owners: dict[str, str] | None = None,
 ) -> Roster:
-    """Design the team for one run. `files`: every document the agents will get (the environment
-    with pack.yaml, and the attachments under `attachments/`)."""
-    fixed_owners = dict(fixed_owners or {})
+    """Design the team for one run. `files`: every document the agents will get (the environment,
+    and the attachments under `attachments/`)."""
     model = provider.chat_model(config.creator_model)
     schema = JsonSchema(name="agent_roster", schema=roster_schema(config))
     messages = [
         Message.system(CREATOR_SYSTEM),
-        Message.user(_user_message(config, files, hints, prompt, team_notes, fixed_owners)),
+        Message.user(_user_message(config, files, prompt, team_notes)),
     ]
 
     errors: list[str] = []
@@ -580,20 +545,17 @@ async def create_roster(
         except json.JSONDecodeError as e:
             errors = [f"response is not valid JSON: {e}"]
         else:
-            errors = validate_roster(data, config, hints, files, fixed_owners)
+            errors = validate_roster(data, config, files)
             if not errors:
                 return Roster(
                     contract=ROSTER_CONTRACT,
                     creator_model=resp.model,
                     team_rationale=data["team_rationale"],
                     order={PhaseId(p): list(ids) for p, ids in data["order"].items()},
-                    plan_owners={f: fixed_owners.get(f, data["plan_owners"][f]) for f in PLAN_FIELDS},
+                    plan_owners={f: data["plan_owners"][f] for f in PLAN_FIELDS},
                     team_notes_not_followed=list(data["team_notes_not_followed"]),
                     coverage=dict(data.get("coverage") or {}),
-                    agents=assign_phases(
-                        apply_token_floors([AgentSpec.model_validate(a) for a in data["agents"]]),
-                        hints.pinned_phases(),
-                    ),
+                    agents=assign_phases(apply_token_floors([AgentSpec.model_validate(a) for a in data["agents"]])),
                 )
         log.warning("roster attempt %d/%d rejected: %s", attempt, MAX_ATTEMPTS, errors)
         messages += [

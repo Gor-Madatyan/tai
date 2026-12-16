@@ -34,7 +34,7 @@ An agent's pool is a list of chat messages, kept in memory for the whole run.
 
 - **It only grows.** No message is ever edited, trimmed or reordered, so every call's prompt starts with the previous call's prompt and the provider's prompt cache stays valid. A test checks after every turn that the old pool is an exact prefix of the new one.
 - **The first message** is built at the agent's first turn. The documents come first, so the cached prefix (system prompt + documents) is the same for this agent in every run that uses the same roster:
-  1. `## Documents`: every document of the run except `pack.yaml` (D16), as `<file path="...">` blocks: the environment and the prompt's attachments. Until 13.12 that was the whole bentonite data pack (18 files, 120K characters, about 40K tokens, half of it Cyrillic), the inputs included; now it is the environment only: raw material, equipment and market (see [environment-and-prompt.md](environment-and-prompt.md)).
+  1. `## Documents`: every document of the run, as `<file path="...">` blocks: the environment and the prompt's attachments. Until 13.12 that was the whole bentonite data pack (18 files, 120K characters, about 40K tokens, half of it Cyrillic), the inputs included; now it is the environment only: raw material, equipment and market (see [environment-and-prompt.md](environment-and-prompt.md)).
   2. `## Rules`: as today, minus "stay in your area; leave other areas to the agents who own them". That rule moves into the system prompts, without mentioning other agents.
   3. `## Your primary files`: the agent's `sources` (its own area). The other documents are background.
   4. For the chair and the critic only, `## The team`: every agent's id, name and role.
@@ -183,7 +183,7 @@ Checks (code rejects the reply and the chair retries):
 | `open` | raised, not yet addressed | set when an issue is opened; the critic may set it again on an `answered` or `data_gap` issue (reopen) |
 | `answered` | addressed with evidence, not yet accepted | any expert |
 | `resolved` | the answer is accepted | the critic, or the agent that opened the issue |
-| `data_gap` | cannot be settled with the data in the pack | any agent, the chair included, with a note on what data would settle it and the `missing` number it lacks (since 15.12; a problem the figures already show is not a gap) |
+| `data_gap` | cannot be settled with the data in the documents | any agent, the chair included, with a note on what data would settle it and the `missing` number it lacks (since 15.12; a problem the figures already show is not a gap) |
 | `infeasible` | the cited facts show that no change, test or redesign can fix it | any expert or the critic, on a blocking issue about the idea, with at least one `fact` number; not after the critic's final review. The critic may reopen it |
 
 Every issue is also `about: idea` (the product idea) or `about: record` (how the team wrote something down: a miscited, duplicated or mislabelled number). Record issues are minor and do not affect the label. The [offline audit](harness-determinism.md#what-the-handoff-understates) found record references in the critic’s opinion.
@@ -254,7 +254,7 @@ Phase caps count every turn, the chair's included. The chair moderates after eve
 ## Bootstrap changes
 
 - **Speaking order.** `Roster.order: {screen: [...], debate: [...], plan: [...]}`. The creator returns it. `validate_roster` checks that each list holds exactly that phase's experts, once each (after pinned phases are applied).
-- **Documents.** Every agent gets every document. `sources` and `shared_sources` keep their syntax but now mean "this agent's primary files". The creator prompt says so, and it drops "agents do not get the whole pack".
+- **Documents.** Every agent gets every document. `sources` keeps its syntax but now means "this agent's primary files" (`shared_sources` went with the guided pack on 16.12). The creator prompt says so, and it drops "agents do not get the whole pack".
 - **System prompts.**
   - An **expert's** prompt states its scope, tells it to leave other areas alone, and does **not** name other agents or say that other experts exist. Its questions go to the chair.
   - The **chair's** prompt describes moderation, routing, and writing the verdict's reasons, changes and positions (code sets the label).
@@ -322,6 +322,6 @@ These were not discussed with the user. They are applied unless the user objects
 | D13 | Code sets the label from the issue list; the chair's reasons and changes must cover the standing issues; one position per debater | The same record always gives the same verdict, and the texts cannot contradict it |
 | D14 | Sticky routing with `session_id` instead of a pinned provider order | OpenRouter: a manual provider order turns sticky routing off |
 | D15 | The router is set by `TAI_ROUTER_MODEL` (default `perplexity/pplx-decider-v1.3:free`) and `TAI_ROUTER_THRESHOLD` (0.6), and sees only the question and role texts | The user confirmed the model is on OpenRouter |
-| D16 | `pack.yaml` is not among the documents agents get | It names every role, and experts must not know the other agents |
+| D16 | `pack.yaml` is not among the documents agents get | It names every role, and experts must not know the other agents. Moot since 16.12: `pack.yaml` was removed, and the team notes that replace it go to the creator only |
 | D17 | In the debate, `end_phase` is rejected until every non-skipped debater has spoken once | Every debater gives an opening |
 | D18 | `verdict.max_turns` 12 (ceiling 20); intake and screen get their own ceilings (10, 20) | The verdict phase now has up to 1 + 1 + N + 1 turns |
