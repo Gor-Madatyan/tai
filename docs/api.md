@@ -55,7 +55,7 @@ Starts a run on the active environment. It returns `202` at once with `run_id`, 
 |-------|-------|
 | `prompt` | Required. What the manager asks, in prose (markdown), in any language: a product profile or a short note. |
 | `team_notes` | Optional prose on the team: experts wanted, areas to stress, roles to leave out. Only the creator reads it. See [environment-and-prompt.md](environment-and-prompt.md#what-the-manager-cannot-ask-for). |
-| `attachments` | Optional: file name → text (`.md`, `.csv`, `.txt`). Agents see them as `attachments/<name>` and may cite them as facts. |
+| `attachments` | Optional: file name → text (`.md`, `.csv`, `.txt`). A name may hold folders (`quotes/q1.csv`), under the same path rules as the environment. Agents see them as `attachments/<name>` and may cite them as facts. |
 | `source` | Optional label for where the prompt came from (default `api`). Recorded in the outputs and never shown to the agents. |
 | `input_id` | Optional input id from the brief. Derived from `source` by default: `P01`, `IDEA-B` for `sample:B`, else `IDEA`. |
 

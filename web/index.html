@@ -91,12 +91,20 @@
           <header><span class="step-no">2</span><div><h3>Context for this idea <span class="opt">optional</span></h3>
             <p class="muted">Extra facts the team can rely on while brainstorming this idea: a supplier quote, lab results, a price list,
               market notes. The agents read them next to the reference documents and may cite them as facts. They go with this run only.</p></div></header>
-          <label class="dropzone" id="dropzone">
-            <input type="file" name="attachments" multiple accept=".md,.csv,.txt" hidden>
+          <div class="dropzone" id="dropzone">
             <span class="dz-icon" aria-hidden="true">＋</span>
-            <span class="dz-title">Add context files</span>
-            <span class="dz-sub muted">Click to choose, or drop files here · .md, .csv, .txt</span>
-          </label>
+            <span class="dz-title">Add context files or folders</span>
+            <span class="dz-sub muted">Drop files or whole folders here (several at once), or choose them:</span>
+            <div class="row dz-buttons">
+              <label class="file-btn">Choose files…<input type="file" name="attachments" multiple accept=".md,.csv,.txt" hidden></label>
+              <button type="button" class="file-btn" id="pick-folder">Choose a folder…</button><input type="file" name="ctx_folder" webkitdirectory multiple hidden>
+            </div>
+            <span class="dz-note" id="dz-note" hidden>Tip: drag folders in from Finder or Explorer. Choosing one with the button makes
+              this browser show its own "Upload files to this site?" check, which the page cannot change. The files go only to your
+              tai server and, inside the run, to the models.</span>
+            <span class="dz-sub muted small">Every .md, .csv and .txt file inside is added, subfolders included; hidden and other files are skipped.
+              Choose another folder to add more.</span>
+          </div>
           <ul id="attachments" class="ctx-files"></ul>
         </section>
 

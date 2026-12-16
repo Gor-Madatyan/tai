@@ -254,20 +254,86 @@ function viewNew() {
   mount("tpl-new");
   const form = $("#run-form");
   const attachments = new Map();
-  const drawAtt = () => $("#attachments").replaceChildren(...[...attachments].map(([name, text]) =>
-    h("li", {}, h("span", { class: "ctx-name" }, name), h("span", { class: "muted small" }, `seen by the agents as attachments/${name} · ${fmtSize(text.length)}`),
-      h("button", { type: "button", class: "link", title: "Remove", onclick: () => { attachments.delete(name); drawAtt(); } }, "Remove"))));
-  const addContext = async (list) => {
-    const skipped = [];
-    for (const f of list) TEXT.test(f.name) ? attachments.set(f.name, await f.text()) : skipped.push(f.name);
-    drawAtt();
-    $("#run-result").replaceChildren(...(skipped.length ? [h("span", { class: "error" }, `Skipped (not .md, .csv or .txt): ${skipped.join(", ")}`)] : []));
+  // name -> text. A file from a folder keeps its path under the folder (quotes/2026/q1.csv).
+  const drawAtt = () => {
+    const groups = new Map(); // top folder ("" for loose files) -> names
+    for (const name of [...attachments.keys()].sort()) {
+      const top = name.includes("/") ? name.split("/")[0] : "";
+      if (!groups.has(top)) groups.set(top, []);
+      groups.get(top).push(name);
+    }
+    const remove = (names) => { names.forEach((n) => attachments.delete(n)); drawAtt(); };
+    const row = (name) => h("li", {}, h("span", { class: "ctx-name" }, name),
+      h("span", { class: "muted small" }, `attachments/${name} · ${fmtSize(attachments.get(name).length)}`),
+      h("button", { type: "button", class: "link", onclick: () => remove([name]) }, "Remove"));
+    $("#attachments").replaceChildren(...[...groups].sort(([a], [b]) => (a === "") - (b === "") || a.localeCompare(b)).map(([top, names]) => top
+      ? h("li", { class: "ctx-folder" }, h("details", {},
+          h("summary", {}, h("span", { class: "ctx-name" }, `📁 ${top}/`), h("span", { class: "muted small" }, ` ${names.length} file${names.length > 1 ? "s" : ""} · ${fmtSize(names.reduce((n, k) => n + attachments.get(k).length, 0))}`),
+            h("button", { type: "button", class: "link", onclick: (e) => { e.preventDefault(); remove(names); } }, "Remove folder")),
+          h("ul", { class: "ctx-files" }, names.map(row))))
+      : names.map(row)).flat());
   };
-  form.attachments.addEventListener("change", async (e) => { await addContext(e.target.files); e.target.value = ""; });
+  // "Load from a file" fills the prompt or the team notes with the file's text.
+  for (const input of form.querySelectorAll("input[data-into]")) {
+    input.addEventListener("change", async () => {
+      const f = input.files[0];
+      if (!f) return;
+      const field = form[input.dataset.into];
+      field.value = await f.text();
+      field.dispatchEvent(new Event("input"));
+      if (input.dataset.into === "prompt" && !form.source.value) form.source.value = f.name;
+      input.value = "";
+    });
+  }
+  const usable = (path) => TEXT.test(path) && !path.split("/").some((p) => p.startsWith("."));
+  const addContext = async (entries) => { // [path, File]
+    let skipped = 0;
+    for (const [path, f] of entries) usable(path) ? attachments.set(path, await f.text()) : skipped++;
+    drawAtt();
+    $("#run-result").replaceChildren(...(skipped ? [h("span", { class: "muted" }, `${skipped} file${skipped > 1 ? "s" : ""} skipped (hidden, or not .md, .csv or .txt).`)] : []));
+  };
+  form.attachments.addEventListener("change", async (e) => { await addContext([...e.target.files].map((f) => [f.name, f])); e.target.value = ""; });
+  // Folder picker: the File System Access API reads the folder in place, so the browser shows only its
+  // folder dialog. The <input webkitdirectory> fallback makes Chromium ask "Upload N files to this site?".
+  const readDir = async (dir, prefix) => {
+    const out = [];
+    for await (const [name, handle] of dir.entries()) {
+      if (name.startsWith(".")) continue;
+      if (handle.kind === "file") out.push([prefix + name, await handle.getFile()]);
+      else out.push(...await readDir(handle, `${prefix}${name}/`));
+    }
+    return out;
+  };
+  $("#dz-note").hidden = !!window.showDirectoryPicker;
+  $("#pick-folder").addEventListener("click", async () => {
+    if (!window.showDirectoryPicker) return form.ctx_folder.click();
+    try {
+      const dir = await window.showDirectoryPicker({ id: "tai-context", mode: "read" });
+      await addContext(await readDir(dir, `${dir.name}/`));
+    } catch (err) {
+      if (err.name !== "AbortError") $("#run-result").replaceChildren(h("span", { class: "error" }, `Could not read the folder: ${err.message}`));
+    }
+  });
+  form.ctx_folder.addEventListener("change", async (e) => { await addContext([...e.target.files].map((f) => [f.webkitRelativePath || f.name, f])); e.target.value = ""; });
+  // Dropped items may be folders: walk them with the entry API.
+  const walk = (entry, prefix = "") => new Promise((resolve) => {
+    if (entry.isFile) return entry.file((f) => resolve([[prefix + entry.name, f]]), () => resolve([]));
+    const reader = entry.createReader(), all = [];
+    const next = () => reader.readEntries(async (batch) => {
+      if (!batch.length) return resolve((await Promise.all(all.map((e) => walk(e, `${prefix}${entry.name}/`)))).flat());
+      all.push(...batch); next();
+    }, () => resolve([]));
+    next();
+  });
   const dz = $("#dropzone");
   dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("over"); });
   dz.addEventListener("dragleave", () => dz.classList.remove("over"));
-  dz.addEventListener("drop", (e) => { e.preventDefault(); dz.classList.remove("over"); addContext(e.dataTransfer.files); });
+  dz.addEventListener("drop", async (e) => {
+    e.preventDefault(); dz.classList.remove("over");
+    const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+    if (entries.length) await addContext((await Promise.all(entries.map((en) => walk(en)))).flat());
+    else await addContext([...e.dataTransfer.files].map((f) => [f.name, f]));
+  });
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const result = $("#run-result"), btn = form.querySelector("button[type=submit]");
