@@ -10,7 +10,7 @@ completion: the schema is enforced, so a model that understood the task returns 
 that gets no reply within REQUEST_TIMEOUT are retried fresh. A reply that fails a check is sent
 back with the problems. Before the checks, `state.normalize_message` fixes slips whose intent is
 clear (they are listed in `TurnRecord.adjusted`) instead of spending a retry on them. On the last
-attempt, a reply whose only problems are wording problems (tai.run.lint) is accepted and the
+attempt, a reply whose only problems are wording or soft problems (tai.run.lint) is accepted and the
 problems are kept in `TurnRecord.warnings`: a wording slip should not fail a chair turn, and with
 it the run. Retries run on a temporary copy of the pool:
 only the accepted reply ever enters it, so the pool only grows and its prefix never changes.
@@ -36,7 +36,7 @@ from tai.inference import (
 )
 from tai.orchestrator.phases import CHAIR_ID, PhaseId
 from tai.run.context import chat_messages, deliver, reply_text, turn_message
-from tai.run.lint import WORDING
+from tai.run.lint import is_soft
 from tai.run.schema import (
     ANSWER_STEP,
     message_model,
@@ -130,7 +130,7 @@ async def run_turn(
     state.count_turn(phase, agent_id)
 
     pool = state.pools.get(agent_id) or Pool(with_brief=state.brief is not None)
-    text, delivered = turn_message(
+    text, delivery = turn_message(
         pack, state, agent, phase, spec, record.n, ask=spec.envelope == "full" and ask, extra=extra, question=question
     )
     base = chat_messages(pack, state, agent, pool) + [Message.user(text)]
@@ -190,7 +190,7 @@ async def run_turn(
             messages = base
             continue
         msg, adjusted, problems = _check(data, model_cls, state, agent_id, roster_ids, rules)
-        if problems and attempt == MAX_ATTEMPTS and msg is not None and all(p.startswith(WORDING) for p in problems):
+        if problems and attempt == MAX_ATTEMPTS and msg is not None and all(is_soft(p) for p in problems):
             record.warnings = problems
             log.warning("t%03d %s: accepted with wording problems: %s", record.n, agent_id, problems)
             problems = []
@@ -203,7 +203,7 @@ async def run_turn(
             record.status = "ok"
             pool.messages += [PoolMessage(role="user", content=text), PoolMessage(role="assistant", content=reply_text(record.message))]
             state.pools[agent_id] = pool
-            deliver(state, agent_id, delivered)
+            deliver(state, agent_id, delivery)
             break
         record.errors.append(f"attempt {attempt}: " + "; ".join(problems))
         record.rejected.append(resp.content[:REJECTED_KEEP_CHARS])

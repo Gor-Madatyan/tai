@@ -48,12 +48,13 @@ class PhaseId(StrEnum):
 VerdictLabel = Literal["valid", "valid_with_changes", "not_valid"]
 
 # The plan fields (plan.json, as the brief lists them, plus `quality_checks`). Each is owned by
-# one planner (pack.yaml `phases.plan.owners`), which fills it in its section; code assembles
-# plan.json from the sections. A field nobody delivers is written as missing.
+# one planner (the roster's `plan_owners`, set by the creator; a guided pack.yaml may fix some in
+# `phases.plan.owners`), which fills it in its section; code assembles plan.json from the
+# sections. A field nobody delivers is written as missing.
 PLAN_FIELDS: tuple[str, ...] = (
     "process_steps", "equipment", "capacity_target", "quality_checks",
     "packaging_format", "claims", "price_per_unit", "competitor_prices",
-    "cost_per_unit", "capex", "payback_months",
+    "sales_volume", "cost_per_unit", "capex",
 )
 
 
@@ -79,12 +80,13 @@ class PhaseSpec:
 GENERAL_KNOWLEDGE = "general industry knowledge, not in the data"
 # How the plan treats money figures the data lacks (user decision, 13.12): estimate, labelled.
 MONEY_ESTIMATES = (
-    "Price, cost per unit, CAPEX and payback are estimated, not left missing because the data "
+    "Price, sales volume, cost per unit and CAPEX are estimated, not left missing because the data "
     "lacks them: each is a labelled `assumption` resting on cited numbers where the data has "
     f"them, else on general industry knowledge (`source`: \"{GENERAL_KNOWLEDGE}\"; `explanation`: "
-    "the reference used and why this value), and payback is worked out from them as an "
-    "`inference`. Such an estimate is challenged for a weak basis or an implausible size, never "
-    "for being an assumption, and it never settles an issue: the data gap behind it stays."
+    "the reference used and why this value). Code works the payback out from them (CAPEX over "
+    "price minus cost, times the sales volume); nobody writes it. Such an estimate is challenged "
+    "for a weak basis or an implausible size, never for being an assumption, and it never settles "
+    "an issue: the data gap behind it stays."
 )
 
 
@@ -149,7 +151,7 @@ PHASES: tuple[PhaseSpec, ...] = (
         purpose=(
             "Skipped when the verdict is not_valid. The chair opens the phase; each planner, in "
             "the given order, fills the plan fields it owns (process steps, equipment, capacity "
-            "target, quality checks, packaging, claims, prices, cost, CAPEX, payback) with chair "
+            "target, quality checks, packaging, claims, prices, sales volume, cost, CAPEX) with chair "
             "moderation after every draft; the critic reviews all drafts, planners with open plan "
             "issues revise, the critic re-reviews the revised sections, and the chair writes the "
             "plan summary. Code assembles plan.json from the fields. " + MONEY_ESTIMATES
@@ -245,8 +247,9 @@ class PlanSettings(_Strict):
     owners: dict[str, str] = Field(
         default_factory=dict,
         description=(
-            "Plan field -> id of the expert that fills it (one of PLAN_FIELDS). An expert must be "
-            "tagged into the plan phase to own a field; a field without an owner is written as missing."
+            "Plan field -> id of the expert that fills it (one of PLAN_FIELDS). In pack.yaml: the owners the "
+            "pack fixes, which win over the creator's. In a run's pack: every owner (the roster's plan_owners "
+            "with the pack's winning). An owner always plans; a field nobody delivers is written as missing."
         ),
     )
 

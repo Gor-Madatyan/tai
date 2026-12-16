@@ -3,16 +3,23 @@
 or fails, state.json and the roster used. Questions are routed by TAI_ROUTER_MODEL (see
 tai.run.router; `off` = the chair routes).
 
-    # dev run: everything in outputs/dev/<run_id>/ (gitignored), reusing a saved roster
-    uv run python scripts/run_idea.py domain_packs/bentonite --data data --roster /tmp/roster.json --idea sample:C
+    # dev run: bootstrap a team for the prompt, everything in outputs/dev/<run_id>/ (gitignored)
+    uv run python scripts/run_idea.py --pack domain_packs/bentonite --idea sample:C
 
-    # a deliverable run: bootstrap a fresh team, write outputs/<input_id>/ (e.g. outputs/P01/);
-    # state.json and roster.json go to outputs/<input_id>/trace/ (gitignored: they quote the data)
-    uv run python scripts/run_idea.py domain_packs/bentonite --data data --deliver --idea P01
+    # a deliverable run: write outputs/<input_id>/ (e.g. outputs/P01/); state.json and roster.json
+    # go to outputs/<input_id>/trace/ (gitignored: they quote the data)
+    uv run python scripts/run_idea.py --pack domain_packs/bentonite --deliver --idea P01
 
---idea takes `sample:A|B|C`, `P01`..`P09`, `@path/to/file` or the idea text (see run_turn.py).
---input-id sets the brief's input id (default: P01 for a profile, IDEA-B for sample B, IDEA for text).
---save-roster also writes the bootstrapped roster to the given path.
+    # the manager's notes on the team, and a file attached to the prompt
+    uv run python scripts/run_idea.py --pack domain_packs/bentonite --idea @idea.md \\
+        --team-notes "I want a food-safety expert on the team" --attach quote.csv
+
+The environment is --env (default: the bentonite environment, without the inputs) plus --pack's
+pack.yaml; the prompt is --idea: `sample:A|B|C`, `P01`..`P09` (read from --data), `@path/to/file`
+or the text (see run_turn.py). Every run bootstraps its own team unless --roster reuses one
+(dev only: the team was made for another prompt). --input-id sets the brief's input id (default:
+P01 for a profile, IDEA-B for sample B, IDEA for text). --save-roster also writes the
+bootstrapped roster to the given path.
 """
 
 import argparse
@@ -25,13 +32,12 @@ from datetime import datetime
 from pathlib import Path
 
 from tai.bootstrap import BootstrapConfig
-from tai.bootstrap.pack import assemble_pack, build_pack, parse_pack
+from tai.bootstrap.pack import assemble_pack, build_pack
 from tai.inference import create_provider
 from tai.run import Router, RunFailed, RunState, run_idea
 
 sys.path.insert(0, str(Path(__file__).parent))
-from push_pack import read_tree  # noqa: E402
-from run_turn import input_ref, load_roster, resolve_idea  # noqa: E402
+from run_turn import add_input_args, load_inputs, load_roster  # noqa: E402
 
 from tai.run.outputs import BRIEF_FILE, LOG_FILE, PLAN_FILE, VERDICT_FILE, derive_input_id  # noqa: E402
 
@@ -45,8 +51,7 @@ def new_run_id(source: str) -> str:
 
 async def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("pack", type=Path)
-    ap.add_argument("--data", type=Path, help="data directory to attach under data/")
+    add_input_args(ap)
     ap.add_argument("--roster", type=Path, help="reuse a roster instead of bootstrapping (dev only)")
     ap.add_argument("--save-roster", type=Path, help="after bootstrapping, also write the roster here")
     ap.add_argument("--idea", required=True, help="sample:A|B|C, P01..P09, @file or text")
@@ -57,18 +62,18 @@ async def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
-    files = read_tree(args.pack)
-    if args.data:
-        files |= read_tree(args.data, "data/")
-    idea, source = resolve_idea(args.idea, files)
+    env, idea, source, team_notes, attachments = load_inputs(args)
 
     async with create_provider() as provider:
         if args.roster:
-            team, phases = parse_pack(files)
-            pack = assemble_pack(args.pack.name, files, team, phases, load_roster(args.roster))
+            pack = assemble_pack(env, attachments, load_roster(args.roster))
         else:
             print("bootstrapping the team...", flush=True)
-            pack = await build_pack(args.pack.name, files, provider, BootstrapConfig.from_env())
+            pack = await build_pack(env, idea, team_notes, attachments, provider, BootstrapConfig.from_env())
+            for area, who in pack.roster.coverage.items():
+                print(f"  {area}: {who}")
+            for note in pack.roster.team_notes_not_followed:
+                print(f"  team note not followed: {note}")
             if args.save_roster:
                 args.save_roster.write_text(pack.roster.model_dump_json(indent=2), encoding="utf-8")
 
@@ -87,7 +92,8 @@ async def main() -> int:
         trace_dir.mkdir(parents=True, exist_ok=True)
         (trace_dir / "roster.json").write_text(pack.roster.model_dump_json(indent=2), encoding="utf-8")
         state = RunState(
-            run_id=run_id, pack_id=pack.pack_id, idea=idea, idea_source=source, input_id=input_id, input_ref=input_ref(source),
+            run_id=run_id, pack_id=pack.pack_id, idea=idea, idea_source=source, input_id=input_id,
+            team_notes=team_notes, attachments=sorted(attachments),
         )
         print(f"run {run_id} ({input_id}) -> {run_dir}", flush=True)
         try:
@@ -121,11 +127,11 @@ def report(state: RunState, run_dir: Path) -> None:
     print(f"outputs: {', '.join(state.outputs) or '(none)'} in {run_dir}")
     warned = sum(len(t.warnings) for t in state.turns)
     if warned:
-        print(f"wording problems accepted on a last attempt: {warned}")
+        print(f"wording or soft problems accepted on a last attempt: {warned}")
     if (run_dir / VERDICT_FILE).exists():
         v = json.loads((run_dir / VERDICT_FILE).read_text(encoding="utf-8"))
         for r in v["reasons"]:
-            print(f"  reason ({r['effect']}): {r['finding']} {[n['id'] for n in r['numbers']]}")
+            print(f"  reason ({r['effect']}): {r['finding']} {r['number_ids']}")
         print(f"  changes needed: {len(v['changes_needed'])}; blocking issues: {len(v['blocking_issues'])}")
 
 

@@ -1,4 +1,10 @@
-"""Bootstrap: AGENT_CREATOR_MODEL reads the domain pack and designs the expert team.
+"""Bootstrap: AGENT_CREATOR_MODEL designs the expert team for one run.
+
+It runs at the start of every run, because the team depends on what is asked: the creator reads
+the environment (the company's reference documents and, in a guided setup, pack.yaml), the
+manager's prompt, the manager's notes on the team (prose, optional) and the files attached to the
+prompt. It returns the agents, the speaking order, the owner of every plan field, each expert's
+primary files, and the team notes it did not follow with the reasons.
 
 One structured-output call. The JSON schema restricts `model` to the catalog's ids; everything
 the schema cannot express (agent count, unique ids, required roles) is checked in code.
@@ -34,6 +40,7 @@ from tai.bootstrap.roster import (
 )
 from tai.inference import ChatRequest, InferenceProvider, InferenceResponseError, JsonSchema, Message
 from tai.orchestrator.phases import (
+    PLAN_FIELDS,
     BUILTIN_IDS,
     CHAIR_ID,
     CRITIC_ID,
@@ -54,12 +61,13 @@ SEED = 7  # attempt n uses SEED + n - 1, so a fresh retry does not repeat a runa
 CREATOR_MAX_TOKENS = 32_000
 
 CREATOR_SYSTEM = """\
-You design a team of AI expert agents. The team will judge product ideas for one domain and \
-produce a verdict and a plan. A deterministic orchestrator (code, not an LLM) runs every idea \
-through fixed phases, one agent turn at a time. Agents have no tools. Each agent has one \
-conversation for the whole run: your system prompt, then a first message with ALL the pack \
-documents (with the agent's own primary files named), the rules and the idea; then one message \
-per turn with the task and what the chair passed on to it.
+You design a team of AI expert agents. The team will judge one product idea, sent by a manager \
+as a prompt, against the environment (the company's reference documents), and produce a verdict \
+and a plan. A deterministic orchestrator (code, not an LLM) runs the idea through fixed phases, \
+one agent turn at a time. Agents have no tools. Each agent has one conversation for the whole \
+run: your system prompt, then a first message with ALL the documents (the environment and any \
+files attached to the prompt, with the agent's own primary files named), the rules and the \
+prompt; then one message per turn with the task and what the chair passed on to it.
 
 How the team talks:
 - The `chair` runs the process. It opens every phase with a note for each member, and after \
@@ -75,9 +83,37 @@ outside its area, it asks the chair, who finds an answer.
 The phases, in order:
 PHASES_TABLE
 
-You get the full domain pack (config, reference notes, prompts) and a model catalog.
+You get the team guidance (how to pick the specialists, and the areas every team covers), the \
+environment's documents (in a guided setup also its pack.yaml, whose constraints are restated \
+under "Team constraints"), the manager's prompt, the manager's notes on the team, the files \
+attached to the prompt, and a model catalog.
+
+The prompt is what the team will judge. Use it to decide which areas matter for this idea. Do \
+not judge the idea yourself: no system prompt may restate the prompt's claims as facts, quote its \
+figures or hint at the outcome; the experts judge it during the run.
+
+The manager's notes on the team are preferences in prose: experts they want, areas to stress, \
+roles to leave out. Follow them where the rules below allow, and list every note you did not \
+follow in `team_notes_not_followed`, each with the reason (empty when there are no notes or all \
+were followed). A note that asks for an area to be covered is met by an expert whose scope \
+includes it; it need not get its own agent. The notes cannot:
+- remove or rename `chair` or `critic`, change their jobs or their phases;
+- take the team outside the size given under "Team constraints", use a model outside the \
+catalog or above its per-model limits, or break a phase's limits;
+- drop or change a role listed under required agents, or a plan field owner fixed there;
+- leave an area of the team guidance uncovered;
+- change the process: the phases, the caps, how the verdict label is set, the output files, \
+the rule that every number is labelled, or the citation rules;
+- give an agent tools or web access, let it contact a company or supplier, or let it present \
+an estimate as a fact;
+- decide or lean the verdict in advance (for example "make sure it passes" or "the critic \
+should go easy"): system prompts never favour or oppose the idea.
 
 Design the team:
+- Follow the team guidance. `coverage` names, for every area it lists, the id of the expert \
+whose scope includes it (never `chair` or `critic`); that expert's `role` and `system_prompt` \
+name the area, and it takes part in the screen or the debate. The manager's notes cannot drop \
+an area of the guidance.
 - Each agent has one clear area of expertise that matters for judging ideas in this domain \
 (for example technical feasibility, raw material, equipment and process, market and pricing, \
 regulation, unit economics). Avoid overlap. Leave no important area uncovered.
@@ -100,9 +136,17 @@ takes part in, from: TAGGABLE. Code sets the phases of `chair` and `critic`; giv
 empty list. Every expert needs at least one phase and must meet each phase's limits above. \
 Screeners are the experts whose area holds the hard constraints that can sink an idea outright \
 (for example raw-material properties or mandatory regulation). Debaters are the experts whose \
-judgement the verdict depends on. Planners are the experts who fill plan fields (pack.yaml \
-`phases.plan.owners` names who owns which; an owner is always a planner). \
-One expert can be in several phases.
+judgement the verdict depends on. Planners are the experts who fill plan fields (see \
+`plan_owners`; an owner is always a planner). One expert can be in several phases.
+- `plan_owners`: for every plan field, the id of the expert that fills it in the plan. The \
+owner must be tagged into `plan`. Give each field to the expert whose area produces it (for \
+example price, competitor prices and sales volume to market and pricing; cost per unit and CAPEX \
+to unit economics; process, equipment and capacity to process and equipment). Code works the \
+payback out from the price, sales volume, cost and CAPEX. Owners fixed under \
+"Team constraints" are returned as given.
+- `sources`: for each expert, its primary files: the documents of its own area, as exact paths \
+or folders ending in `/`, each matching at least one document. Empty for `chair` and `critic`. \
+For a required agent whose primary files are fixed under "Team constraints", return those.
 - `order`: for each of TAGGABLE, the ids of exactly the experts tagged into that phase, each \
 once, in the order they should speak. Put first the experts whose findings the others build on \
 (for example raw material and process before unit economics, which uses their figures).
@@ -126,9 +170,8 @@ Each `system_prompt` must stand on its own (the agent sees nothing else from you
 - set the agent's role and scope explicitly, and tell it to leave everything outside that \
 scope alone; for an expert, do this WITHOUT naming other agents or saying that other experts \
 exist (say "outside your area", not "the market analyst covers this"),
-- name the pack documents that are the agent's primary files (the paths given in the required \
-roles' descriptions), and the domain facts, constraints and data it should rely on; it gets \
-every document, but should use the others only as background,
+- name the agent's primary files (its `sources`), and the domain facts, constraints and data \
+it should rely on; it gets every document, but should use the others only as background,
 - for an expert, say that it works with the chair only, and asks the chair when it needs \
 something outside its area,
 - require that every number the agent states carries value, unit, kind and source, \
@@ -171,10 +214,15 @@ def roster_schema(config: BootstrapConfig) -> dict[str, Any]:
                 "items": {"type": "string", "enum": [str(p) for p in TAGGABLE_PHASES]},
                 "description": "phases this expert takes part in; empty for chair and critic",
             },
+            "sources": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "this expert's primary files: document paths, or folders ending in `/`; empty for chair and critic",
+            },
         },
         "required": [
             "id", "name", "role", "model", "model_rationale", "max_tokens", "reasoning_effort", "system_prompt",
-            "phases",
+            "phases", "sources",
         ],
         "additionalProperties": False,
     }
@@ -185,19 +233,42 @@ def roster_schema(config: BootstrapConfig) -> dict[str, Any]:
         "required": [str(p) for p in TAGGABLE_PHASES],
         "additionalProperties": False,
     }
+    owners = {
+        "type": "object",
+        "description": "plan field -> id of the expert (tagged into plan) that fills it",
+        "properties": {f: {"type": "string"} for f in PLAN_FIELDS},
+        "required": list(PLAN_FIELDS),
+        "additionalProperties": False,
+    }
     return {
         "type": "object",
         "properties": {
-            "team_rationale": {"type": "string", "description": "why this set of agents covers the domain"},
+            "team_rationale": {"type": "string", "description": "why this set of agents covers what the prompt needs judged"},
             "agents": {"type": "array", "items": agent},
             "order": order,
+            "plan_owners": owners,
+            "team_notes_not_followed": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "each manager's note on the team that was not followed, with the reason",
+            },
+            "coverage": {
+                "type": "object",
+                "description": "area of the team guidance -> id of the expert whose scope includes it",
+                "properties": {area: {"type": "string"} for area in config.guidance.areas},
+                "required": list(config.guidance.areas),
+                "additionalProperties": False,
+            },
         },
-        "required": ["team_rationale", "agents", "order"],
+        "required": ["team_rationale", "agents", "order", "plan_owners", "team_notes_not_followed", "coverage"],
         "additionalProperties": False,
     }
 
 
-def _user_message(config: BootstrapConfig, files: dict[str, str], hints: TeamHints) -> str:
+def _user_message(
+    config: BootstrapConfig, files: dict[str, str], hints: TeamHints, prompt: str, team_notes: str,
+    fixed_owners: dict[str, str],
+) -> str:
     if hints.required_roles:
         required = "\n".join(
             f"- id `{r.id}`: {r.description}"
@@ -207,8 +278,14 @@ def _user_message(config: BootstrapConfig, files: dict[str, str], hints: TeamHin
         )
     else:
         required = "(none)"
-    pack = "\n\n".join(f'<file path="{p}">\n{files[p]}\n</file>' for p in sorted(files))
+    documents = "\n\n".join(f'<file path="{p}">\n{files[p]}\n</file>' for p in sorted(files))
+    owners = ", ".join(f"`{f}` -> `{a}`" for f, a in fixed_owners.items()) or "(none: you set every owner)"
     return f"""\
+## Team guidance
+<team_guidance>
+{config.guidance.text.strip() or "(none)"}
+</team_guidance>
+
 ## Model catalog
 <model_catalog>
 {config.catalog.text.strip()}
@@ -220,9 +297,23 @@ def _user_message(config: BootstrapConfig, files: dict[str, str], hints: TeamHin
 {required}
 - Primary files of every agent (all agents get all documents): {", ".join(hints.shared_sources) or "(none)"}
 - Extra instructions from the pack author: {hints.instructions.strip() or "(none)"}
+- Plan fields, each needing one owner: {", ".join(f"`{f}`" for f in PLAN_FIELDS)}
+- Plan field owners fixed by the pack: {owners}
 
-## Domain pack
-{pack}
+## Documents
+Files under `attachments/` came with the prompt; the rest is the environment.
+
+{documents}
+
+## The manager's prompt (the idea to judge)
+<prompt>
+{prompt.strip()}
+</prompt>
+
+## The manager's notes on the team
+<team_notes>
+{team_notes.strip() or "(none)"}
+</team_notes>
 """
 
 
@@ -230,8 +321,13 @@ def _user_message(config: BootstrapConfig, files: dict[str, str], hints: TeamHin
 _PROCESS_WORDS = re.compile(r"\b(?:valid_with_changes|not_valid|valid with changes|not valid|conditional(?:ly)?)\b", re.IGNORECASE)
 
 
-def validate_roster(data: Any, config: BootstrapConfig, hints: TeamHints) -> list[str]:
-    """Return human-readable problems; empty means the roster is acceptable."""
+def validate_roster(
+    data: Any, config: BootstrapConfig, hints: TeamHints, files: dict[str, str] | None = None,
+    fixed_owners: dict[str, str] | None = None,
+) -> list[str]:
+    """Return human-readable problems; empty means the roster is acceptable. `files`: the run's
+    documents, to check the experts' `sources` (None: not checked). `fixed_owners`: plan field
+    owners the pack fixes, which the creator's `plan_owners` need not match."""
     if not isinstance(data, dict) or not isinstance(data.get("agents"), list):
         return ["top level must be an object with an `agents` array"]
     errors: list[str] = []
@@ -274,6 +370,10 @@ def validate_roster(data: Any, config: BootstrapConfig, hints: TeamHints) -> lis
         errors.append(f"required agent ids are missing: {missing}")
     errors += _phase_errors(agents, hints.pinned_phases())
     errors += _order_errors(data.get("order"), agents, hints.pinned_phases())
+    errors += _owner_errors(data.get("plan_owners"), agents, hints.pinned_phases(), fixed_owners or {})
+    errors += _coverage_errors(data.get("coverage"), agents, config.guidance.areas, hints.pinned_phases())
+    if files is not None:
+        errors += _source_errors(agents, files, hints)
     for a in agents:
         if isinstance(a, dict) and a.get("id") in (CHAIR_ID, CRITIC_ID) and a.get("model") in allowed:
             ctx = config.catalog.context_tokens.get(a["model"])
@@ -287,6 +387,42 @@ def validate_roster(data: Any, config: BootstrapConfig, hints: TeamHints) -> lis
     return errors
 
 
+def _coverage_errors(
+    coverage: Any, agents: list[Any], areas: tuple[str, ...], pinned: dict[str, list[PhaseId]]
+) -> list[str]:
+    """Every area of the team guidance is covered by an expert of the team that judges it (screen or
+    debate) and is told so: its role or system prompt names the area. Bench 1512e had no one for
+    safety and regulation (the creator chose a market-access and a channel expert), and nobody
+    examined heavy metals or dust."""
+    if not areas:
+        return []
+    if not isinstance(coverage, dict):
+        return [f"`coverage` must map each area of the team guidance to an expert id: {list(areas)}"]
+    tagged = _tagged(agents, pinned)
+    judging = set(tagged.get(str(PhaseId.SCREEN), [])) | set(tagged.get(str(PhaseId.DEBATE), []))
+    by_id = {a["id"]: a for a in agents if isinstance(a, dict) and isinstance(a.get("id"), str)}
+    errors = []
+    for area in areas:
+        who = coverage.get(area)
+        if not who:
+            errors.append(f"coverage: no expert covers {area!r}; every area of the team guidance needs one")
+        elif who not in by_id or who in BUILTIN_IDS:
+            errors.append(f"coverage[{area!r}] = {who!r} is not an expert of the team")
+        elif who not in judging:
+            errors.append(f"coverage[{area!r}] = {who!r}, which takes part in neither the screen nor the debate")
+        elif not _names_area(area, f"{by_id[who].get('role', '')} {by_id[who].get('system_prompt', '')}"):
+            errors.append(f"coverage[{area!r}] = {who!r}, but its role and system_prompt do not name {area!r}; "
+                          "say in them that the area is its own")
+    return errors
+
+
+def _names_area(area: str, text: str) -> bool:
+    """Whether `text` names some word of `area` (a word of four letters or more, matched on its first
+    six letters, so 'regulation' is named by 'regulatory')."""
+    words = [w for w in re.findall(r"[a-z]+", area.casefold()) if len(w) >= 4]
+    return not words or any(re.search(rf"\b{re.escape(w[:6])}", text, re.IGNORECASE) for w in words)
+
+
 def _tagged(agents: list[Any], pinned: dict[str, list[PhaseId]]) -> dict[str, list[str]]:
     """Taggable phase -> experts tagged into it (pack-pinned tags win over the creator's)."""
     tagged: dict[str, list[str]] = {str(p): [] for p in TAGGABLE_PHASES}
@@ -298,6 +434,30 @@ def _tagged(agents: list[Any], pinned: dict[str, list[PhaseId]]) -> dict[str, li
             if ph in tagged:
                 tagged[ph].append(a.get("id"))
     return tagged
+
+
+def _owner_errors(
+    owners: Any, agents: list[Any], pinned: dict[str, list[PhaseId]], fixed: dict[str, str]
+) -> list[str]:
+    if not isinstance(owners, dict):
+        return ["`plan_owners` must be an object with one expert id per plan field: " + ", ".join(PLAN_FIELDS)]
+    planners = set(_tagged(agents, pinned)[str(PhaseId.PLAN)])
+    bad = [f"{f}={owners.get(f)!r}" for f in PLAN_FIELDS if f not in fixed and owners.get(f) not in planners]
+    if bad:
+        return [f"plan_owners: {', '.join(bad)}; every owner must be an expert tagged into `plan`: {sorted(planners)}"]
+    return []
+
+
+def _source_errors(agents: list[Any], files: dict[str, str], hints: TeamHints) -> list[str]:
+    fixed = hints.role_sources()
+    errors = []
+    for a in agents:
+        if not isinstance(a, dict) or a.get("id") in BUILTIN_IDS or a.get("id") in fixed:
+            continue  # code sets these agents' primary files
+        for pat in a.get("sources") or []:
+            if not any(p == pat or (pat.endswith("/") and p.startswith(pat)) for p in files):
+                errors.append(f"agent {a.get('id')!r}: source {pat!r} matches no document; use a path from the documents")
+    return errors
 
 
 def _order_errors(order: Any, agents: list[Any], pinned: dict[str, list[PhaseId]]) -> list[str]:
@@ -381,10 +541,20 @@ async def create_roster(
     config: BootstrapConfig,
     files: dict[str, str],
     hints: TeamHints,
+    *,
+    prompt: str,
+    team_notes: str = "",
+    fixed_owners: dict[str, str] | None = None,
 ) -> Roster:
+    """Design the team for one run. `files`: every document the agents will get (the environment
+    with pack.yaml, and the attachments under `attachments/`)."""
+    fixed_owners = dict(fixed_owners or {})
     model = provider.chat_model(config.creator_model)
     schema = JsonSchema(name="agent_roster", schema=roster_schema(config))
-    messages = [Message.system(CREATOR_SYSTEM), Message.user(_user_message(config, files, hints))]
+    messages = [
+        Message.system(CREATOR_SYSTEM),
+        Message.user(_user_message(config, files, hints, prompt, team_notes, fixed_owners)),
+    ]
 
     errors: list[str] = []
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -410,13 +580,16 @@ async def create_roster(
         except json.JSONDecodeError as e:
             errors = [f"response is not valid JSON: {e}"]
         else:
-            errors = validate_roster(data, config, hints)
+            errors = validate_roster(data, config, hints, files, fixed_owners)
             if not errors:
                 return Roster(
                     contract=ROSTER_CONTRACT,
                     creator_model=resp.model,
                     team_rationale=data["team_rationale"],
                     order={PhaseId(p): list(ids) for p, ids in data["order"].items()},
+                    plan_owners={f: fixed_owners.get(f, data["plan_owners"][f]) for f in PLAN_FIELDS},
+                    team_notes_not_followed=list(data["team_notes_not_followed"]),
+                    coverage=dict(data.get("coverage") or {}),
                     agents=assign_phases(
                         apply_token_floors([AgentSpec.model_validate(a) for a in data["agents"]]),
                         hints.pinned_phases(),

@@ -3,8 +3,8 @@
 Every agent has one pool for the whole run, which only grows:
 
     system     the agent's system prompt (roster)
-    user       first message: all documents, the rules, its primary files, (chair and critic:
-               the team), the idea, the brief
+    user       first message: all documents (the environment and the prompt's attachments), the
+               rules, its primary files, (chair and critic: the team), the prompt, the brief
     user       turn input     \\  one pair per accepted turn
     assistant  applied reply  /
 
@@ -13,13 +13,17 @@ from the agent's inbox (see tai.run.state): the chair's notes with the issues an
 cite inserted word for word by code, answers to its questions, and for the chair and the critic
 the other agents' turns. Experts know only the chair: code removes other agents' ids from every
 text it inserts for an expert.
+
+The agents never see where the prompt came from (`RunState.idea_source`, e.g. a test file's name)
+nor the manager's notes on the team, which only shape the team.
 """
 
 import json
 import re
+from dataclasses import dataclass, field
 from typing import Any
 
-from tai.bootstrap.pack import PACK_ENTRY, Pack
+from tai.bootstrap.pack import ATTACHMENTS_DIR, PACK_ENTRY, Pack
 from tai.bootstrap.roster import AgentSpec
 from tai.inference import Message, Role
 from tai.orchestrator.phases import CHAIR_ID, PHASE_BY_ID, PhaseId
@@ -29,8 +33,8 @@ from tai.run.state import Issue, LedgerNumber, Pool, Question, RunState, TurnRec
 RULES = """\
 - Reply with one JSON object that matches the response schema. No text outside it.
 - Write in English, even when the input or the documents are in Russian.
-- Use only the idea text, the documents and what you are told in this conversation. Never \
-invent a fact or a supplier: a `fact` comes only from a document or the idea text. Where a figure \
+- Use only the prompt, the documents and what you are told in this conversation. Never \
+invent a fact or a supplier: a `fact` comes only from a document or the prompt. Where a figure \
 is needed and the data lacks it, you may estimate it as an `assumption`: say in `explanation` why \
 this value, and in `source` the numbers or files it rests on (e.g. a price set against cited \
 competitor prices), or, when the data has nothing to build on, "general industry knowledge, not \
@@ -39,11 +43,27 @@ fact, never stands in for a test result, and never settles an issue: a gap only 
 stays a data gap. Where there is no defensible basis, add the number with kind `missing` and say \
 in `explanation` which test, quote or data would give it.
 - Every number you state goes into `numbers` with a short local id (n1, n2, ...; code turns it \
-into a ledger id), value, unit, kind, source and explanation. A `fact` names the pack file and \
-the row, id or section it is read from; code checks that the file exists. A figure no file \
+into a ledger id), value, unit, kind, source and explanation. A `fact` names the document's file and \
+the row, id or section it is read from, or `prompt` for a figure the prompt gives; code checks \
+that the file exists. A figure no file \
 states is an `inference` (explanation: how it is worked out), an `assumption` (explanation: why \
 this value) or `missing`. Claims and payload fields refer to numbers by id in `number_ids`; to \
-reuse a number that already has a ledger id (e.g. t003.n1), cite that id instead of adding it again.
+reuse a number that already has a ledger id (e.g. t003.n1), cite that id instead of adding it again: \
+your messages list the numbers recorded so far. A number you add that the ledger holds already (the \
+same document row, the same manager's figure, or the same value worked out from the same numbers) is \
+kept under its first id. To correct a ledger number (an arithmetic slip, a misread value), add the \
+right one with `replaces` set to the old id.
+- A number is a quantity that is measured, stated or estimated: a content, a limit, a price, a \
+capacity. A name, a category, or whether something exists or is listed is said in words, not \
+counted into a number: write "the idea targets the EU" and "no EU regulation is listed", not \
+"1 market" or "0 standards". Never count markets, files, rows or listed items to have a figure to cite.
+- What the manager states in the prompt or an attached file about the company itself (a budget, a \
+date, a process or market it will not add) is given: judge the idea against it, and never mark an \
+issue that rests on it a data gap because the documents do not confirm it. When the documents list \
+the company's equipment or lines, a machine, line or process step none of them lists is one the \
+company does not have, unless the prompt says otherwise: that is a finding (something to add), not \
+missing data.
+- The documents may call themselves "this pack"; in your texts say "the documents" or "the data".
 - Raise a problem as an issue; change an issue's status only with evidence. Cite issues in \
 `issue_ids` and numbers in `number_ids` (I2, t003.n1). Texts that reach the outputs (reasons, \
 changes, positions, plan fields) never write an id: their field descriptions say so.
@@ -103,7 +123,11 @@ def documents(pack: Pack) -> list[str]:
 
 def first_message(pack: Pack, state: RunState, agent: AgentSpec, with_brief: bool) -> str:
     role = agent_role(agent.id)
-    parts = ["# Documents", "All documents for this run. Your primary files are named further down; the rest is background."]
+    parts = [
+        "# Documents",
+        "All documents for this run. Your primary files are named further down; the rest is background. "
+        f"Files under `{ATTACHMENTS_DIR}` came with the prompt.",
+    ]
     parts += [f'<file path="{p}">\n{pack.files[p].strip()}\n</file>' for p in documents(pack)]
     parts += ["", "# Rules", RULES, "", "# How this works", {"expert": HOW_EXPERT, "critic": HOW_CRITIC, "chair": HOW_CHAIR}[role]]
     parts += ["", "# Your primary files"]
@@ -111,9 +135,13 @@ def first_message(pack: Pack, state: RunState, agent: AgentSpec, with_brief: boo
     if role != "expert":
         parts += ["", "# The team"]
         parts += [f"- `{a.id}` ({a.name}): {a.role}" for a in pack.roster.agents]
-    parts += ["", "# The idea", f"Source: {state.idea_source}", "<idea>", state.idea.strip(), "</idea>"]
+    parts += ["", "# The prompt", "What the team is asked to judge.", "<prompt>", state.idea.strip(), "</prompt>"]
     if with_brief and state.brief is not None:
         parts += ["", "# Brief (from intake)", _json(state.brief)]
+        # The brief cites its figures by id; an expert who never saw the intake turn needs their
+        # values, or it records them again (bench 1512c: the budget, the bag size and the volume).
+        if given := _numbers(state, state.brief.get("number_ids") or []):
+            parts += ["Its numbers:"] + [number_line(x, agent.id) for x in given]
     return "\n".join(parts)
 
 
@@ -140,9 +168,9 @@ def turn_message(
     ask: bool,
     extra: str | None = None,
     question: Question | None = None,
-) -> tuple[str, int]:
-    """The user message for turn `n`, and how many inbox items it delivers (they are removed
-    from the inbox only when the turn succeeds)."""
+) -> tuple[str, "Delivery"]:
+    """The user message for turn `n`, and what it delivers (inbox items are removed from the inbox,
+    and the numbers and issues shown marked seen, only when the turn succeeds)."""
     viewer = agent.id
     expert = agent_role(viewer) == "expert"
     ids = {a.id for a in pack.roster.agents}
@@ -173,25 +201,76 @@ def turn_message(
     infos = [i for i in inbox if i.kind == "info"]
     if infos:
         parts += ["", "## Notices"] + [f"- {s(i.text)}" for i in infos]
+    delivery = Delivery(inbox=len(inbox), ledger=len(state.numbers))
     if expert:
         changed = issue_changes(state, viewer)
         if changed:
             parts += ["", "## Issue changes since your last turn"] + [issue_line(i, viewer, s) for i in changed]
+        # Experts never see each other's turns. Without the numbers and issues the others recorded,
+        # each recorded its own copy (bench 1512d: PL-0001's capacity, power and footprint twice, and
+        # a heavy-metals issue raised in two areas).
+        others = other_issues(state, viewer)
+        delivery.issues = [i.id for i in others]
+        if others:
+            parts += ["", "## Issues raised in other areas since your last turn",
+                      "Do not raise these again; raise only what your own area adds."]
+            parts += [f"- {i.id} [{i.severity}, {i.status}] {s(i.title)}" for i in others]
+        noted = {x for item in notes for x in item.number_ids}  # listed under the chair's notes already
+        recorded = [x for x in new_numbers(state, viewer) if x.id not in noted]
+        if recorded:
+            parts += ["", "## Numbers recorded since your last turn",
+                      "Cite these ids instead of recording the same figures again."]
+            parts += [number_line(x, viewer, s) for x in recorded]
     turns = [state.turn(i.turn) for i in inbox if i.kind == "turn" and i.turn is not None]
     turns = [t for t in turns if t is not None and t.message is not None]
     if turns:
         parts += ["", "## Turns since your last turn"] + [render_turn(t, viewer) for t in turns]
-    return "\n".join(parts), len(inbox)
+    return "\n".join(parts), delivery
 
 
-def deliver(state: RunState, agent_id: str, delivered: int) -> None:
-    """After a successful turn: drop the delivered inbox items and remember the issue statuses seen."""
+@dataclass
+class Delivery:
+    """What one turn message delivered: inbox items, the ledger up to this many numbers, and the
+    ids of other areas' issues it listed."""
+
+    inbox: int
+    ledger: int
+    issues: list[str] = field(default_factory=list)
+
+
+def deliver(state: RunState, agent_id: str, delivered: Delivery) -> None:
+    """After a successful turn: drop the delivered inbox items and remember the issue statuses and
+    the numbers seen."""
     inbox = state.inboxes.get(agent_id, [])
-    del inbox[:delivered]
+    del inbox[:delivered.inbox]
     if agent_role(agent_id) == "expert":
         seen = state.issue_seen.setdefault(agent_id, {})
         for i in _relevant_issues(state, agent_id):
             seen[i.id] = i.status
+        shown = state.issues_shown.setdefault(agent_id, [])
+        shown += [x for x in delivered.issues if x not in shown]
+        state.numbers_seen[agent_id] = max(state.numbers_seen.get(agent_id, 0), delivered.ledger)
+
+
+def new_numbers(state: RunState, agent_id: str) -> list[LedgerNumber]:
+    """Numbers other agents recorded since this expert's last turn, the brief's excepted (its first
+    message lists them); a corrected number is shown as its correction, once."""
+    given = set((state.brief or {}).get("number_ids") or [])
+    out = {}
+    for x in list(state.numbers.values())[state.numbers_seen.get(agent_id, 0):]:
+        current = state.numbers[state.current(x.id)]
+        if current.by_agent != agent_id and current.id not in given:
+            out.setdefault(current.id, current)
+    return list(out.values())
+
+
+def other_issues(state: RunState, agent_id: str) -> list[Issue]:
+    """Idea issues of other areas this expert has not been shown: their titles, so that it does not
+    raise them again."""
+    shown = set(state.issues_shown.get(agent_id, []))
+    mine = {i.id for i in _relevant_issues(state, agent_id)}
+    return [i for i in state.issues
+            if i.id not in shown and i.id not in mine and i.about == "idea" and not i.merged_into]
 
 
 def issue_changes(state: RunState, agent_id: str) -> list[Issue]:
@@ -235,7 +314,8 @@ def number_line(x: LedgerNumber, viewer: str, s=lambda v: v) -> str:
     value = "missing" if x.value is None else f"{x.value:.10g} {x.unit}"
     by = "" if agent_role(viewer) == "expert" else f"; by `{x.by_agent}`"
     why = f"; {s(x.explanation)}" if x.explanation else ""
-    return f"- {x.id}: {s(x.label)} = {value} ({x.kind}; {s(x.source)}{why}{by})"
+    fix = f"; corrects {x.replaces}" if x.replaces else ""
+    return f"- {x.id}: {s(x.label)} = {value} ({x.kind}; {s(x.source)}{why}{fix}{by})"
 
 
 def render_turn(t: TurnRecord, viewer: str) -> str:
@@ -250,7 +330,9 @@ def render_turn(t: TurnRecord, viewer: str) -> str:
         for n in msg["numbers"]:
             value = "missing" if n["value"] is None else f"{n['value']:.10g} {n['unit']}"
             why = f"; {n['explanation']}" if n.get("explanation") else ""
-            lines.append(f"- {n['id']}: {n['label']} = {value} ({n['kind']}; {n['source']}{why})")
+            fix = f"; corrects {n['replaces']}" if n.get("replaces") else ""
+            kept = " (in the ledger already: kept under this id)" if n.get("kept_as") else ""
+            lines.append(f"- {n['id']}: {n['label']} = {value} ({n['kind']}; {n['source']}{why}{fix}){kept}")
     if msg.get("issues_opened"):
         lines.append("Issues opened:")
         for i in msg["issues_opened"]:

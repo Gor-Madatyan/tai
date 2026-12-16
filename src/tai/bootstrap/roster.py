@@ -161,18 +161,21 @@ class AgentSpec(BaseModel):
     # Phases this agent takes part in. The creator tags experts; code sets chair and critic.
     phases: list[PhaseId] = Field(default_factory=list)
     # This agent's primary files (resolved paths), named in its first message. Every agent gets
-    # every document; these are its own area. Set by code from the pack, not the creator.
+    # every document; these are its own area. The creator names them; for a role the guided pack
+    # lists (`team.required_roles[].sources`), code uses the pack's instead. `shared_sources` are
+    # added to every agent's.
     sources: list[str] = Field(default_factory=list)
 
 
 # The process contract a roster's prompts were written for. Bump it whenever a change to the
 # process (labels, statuses, number kinds, plan fields, what may be assumed) makes the role prompts
 # of older rosters wrong: assemble_pack refuses a roster made for another contract.
-ROSTER_CONTRACT = "2026-12-13.money-estimates"
+ROSTER_CONTRACT = "2026-12-15.sales-volume"
 
 
 class Roster(BaseModel):
-    """The expert team for one pack, designed by AGENT_CREATOR_MODEL at bootstrap."""
+    """The expert team for one run, designed by AGENT_CREATOR_MODEL at the run's bootstrap from the
+    environment, the manager's prompt and the manager's notes on the team."""
 
     contract: str = ""  # ROSTER_CONTRACT when it was made; empty for rosters older than the field
     creator_model: str
@@ -181,6 +184,14 @@ class Roster(BaseModel):
     # Speaking order of the experts in each taggable phase, set by the creator. Empty (old
     # rosters): roster order.
     order: dict[PhaseId, list[str]] = Field(default_factory=dict)
+    # Plan field -> the expert that fills it. The creator sets every field; a field the guided
+    # pack's `phases.plan.owners` names keeps the pack's owner.
+    plan_owners: dict[str, str] = Field(default_factory=dict)
+    # The manager's team notes the creator did not follow, each with the reason (empty: all
+    # followed, or there were none). Returned to the manager with the run.
+    team_notes_not_followed: list[str] = Field(default_factory=list)
+    # Area of the team guidance (config/team_guidance.md) -> the expert whose scope includes it.
+    coverage: dict[str, str] = Field(default_factory=dict)
 
     def members(self, phase: PhaseId) -> list[AgentSpec]:
         """Agents taking part in `phase`, in roster order."""

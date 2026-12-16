@@ -6,7 +6,7 @@ Decisions 1–24 and defaults D1–D5 are in the handoff. The defaults D6–D18 
 
 ## In one paragraph
 
-Code still runs the phases (`intake → screen → debate → verdict → plan`). Inside a phase, agents speak **one at a time**, in an order the agent creator fixed at bootstrap. The chair opens each phase with a separate note for every agent. After every expert or critic turn the chair takes a short **moderation turn**: it tells each agent what it needs to know, assigns new issues, routes a question if there is one, and chooses what happens next. Experts know only the chair. Each agent has its own **message pool** that only grows: the documents once at the start, then one user message and one reply per turn. The critic and the chair see every turn. At the end of the debate the chair, not a vote count, decides the verdict and states every expert's final position with the issue ids and ledger numbers behind it.
+Code still runs the phases (`intake → screen → debate → verdict → plan`). Inside a phase, agents speak **one at a time**, in an order the agent creator fixed at bootstrap. The chair opens each phase with a separate note for every agent. After every expert or critic turn the chair takes a short **moderation turn**: it tells each agent what it needs to know, assigns new issues, routes a question if there is one, and chooses what happens next. Experts know only the chair. Each agent has its own **message pool** that only grows: the documents once at the start, then one user message and one reply per turn. The critic and the chair see every turn. At the end of the debate the chair, not a vote count, decides the verdict and states every expert's final position with the ledger numbers behind it (the reasons carry the issue ids).
 
 ## Who knows what
 
@@ -34,7 +34,7 @@ An agent's pool is a list of chat messages, kept in memory for the whole run.
 
 - **It only grows.** No message is ever edited, trimmed or reordered, so every call's prompt starts with the previous call's prompt and the provider's prompt cache stays valid. A test checks after every turn that the old pool is an exact prefix of the new one.
 - **The first message** is built at the agent's first turn. The documents come first, so the cached prefix (system prompt + documents) is the same for this agent in every run that uses the same roster:
-  1. `## Documents`: every pack file except `pack.yaml` (D16), as `<file path="...">` blocks. That is about 40K tokens for the bentonite data pack (18 files, 120K characters, about half of them Cyrillic).
+  1. `## Documents`: every document of the run except `pack.yaml` (D16), as `<file path="...">` blocks: the environment and the prompt's attachments. Until 13.12 that was the whole bentonite data pack (18 files, 120K characters, about 40K tokens, half of it Cyrillic), the inputs included; now it is the environment only: raw material, equipment and market (see [environment-and-prompt.md](environment-and-prompt.md)).
   2. `## Rules`: as today, minus "stay in your area; leave other areas to the agents who own them". That rule moves into the system prompts, without mentioning other agents.
   3. `## Your primary files`: the agent's `sources` (its own area). The other documents are background.
   4. For the chair and the critic only, `## The team`: every agent's id, name and role.
@@ -66,6 +66,12 @@ An agent's pool is a list of chat messages, kept in memory for the whole run.
 ## Issue changes since your last turn
 - I4 is now `answered`: ...                (only issues about this agent or opened by it)
 
+## Issues raised in other areas since your last turn      (experts only, since 15.12)
+- I7 [blocking, open] Payback cannot be judged
+
+## Numbers recorded since your last turn                  (experts only, since 15.12)
+- t009.n1: PL-0001 turnkey line capacity = 1 t/h (fact; data/03_equipment/production_lines.csv, PL-0001)
+
 ## Turns since your last turn              (chair and critic only)
 ### t033 `market_pricing` (debate/rounds)
 <summary, claims with number ids, new issues, payload: a compact rendering, not raw JSON>
@@ -91,6 +97,7 @@ debate:  chair open
                      route the question (decision model, else the moderation turn's `route`)
                      target answers (step `answer`) -> chair moderation
                      answer goes into the asker's inbox -> asker continues -> chair moderation
+                     (the asker is told which issues its first reply opened; a repeat becomes a note)
                  apply the moderation's `next`
                      continue | call_critic (critic turn + chair moderation) | skip_agent | end_phase
              stop when end_phase was accepted, nobody is left, or a cap is reached
@@ -137,7 +144,7 @@ There must be exactly one opening for each phase member other than the chair, th
 ```
 notes:        [{agent, text, issue_ids, number_ids}]   to the agents that should know; may be empty
 assignments:  [{issue_id, against_agent}]              new unassigned issues -> the agent they concern
-issue_updates:[{issue_id, status: data_gap, note}]     the chair may only mark data gaps
+issue_updates:[{issue_id, status: data_gap, note, number_ids}]  the chair may only mark data gaps
 route:        {to: <member id> | "chair", answer: str | null} | null
 next:         {action: continue | call_critic | skip_agent | end_phase, agent: str | null}
 ```
@@ -176,7 +183,7 @@ Checks (code rejects the reply and the chair retries):
 | `open` | raised, not yet addressed | set when an issue is opened; the critic may set it again on an `answered` or `data_gap` issue (reopen) |
 | `answered` | addressed with evidence, not yet accepted | any expert |
 | `resolved` | the answer is accepted | the critic, or the agent that opened the issue |
-| `data_gap` | cannot be settled with the data in the pack | any agent, the chair included, with a note on what data would settle it |
+| `data_gap` | cannot be settled with the data in the pack | any agent, the chair included, with a note on what data would settle it and the `missing` number it lacks (since 15.12; a problem the figures already show is not a gap) |
 | `infeasible` | the cited facts show that no change, test or redesign can fix it | any expert or the critic, on a blocking issue about the idea, with at least one `fact` number; not after the critic's final review. The critic may reopen it |
 
 Every issue is also `about: idea` (the product idea) or `about: record` (how the team wrote something down: a miscited, duplicated or mislabelled number). Record issues are minor and do not affect the label. The [offline audit](harness-determinism.md#what-the-handoff-understates) found record references in the critic’s opinion.
@@ -211,9 +218,11 @@ A missing test or quote that decides an issue is a change of type `lab_test` or 
 ```
 reasons:    [{finding, issue_ids, number_ids}]
 changes:    [{type, action, issue_ids, number_ids}]     only for valid_with_changes
-positions:  [{agent, stance: valid|valid_with_changes|not_valid, statement, issue_ids, number_ids}]
-type:       lab_test | pilot_trial | supplier_quote | market_data | regulatory_step
-            | label_change | redesign | internal_decision
+positions:  [{agent, stance: valid|valid_with_changes|not_valid, statement, number_ids}]   (no issues: the reasons list them)
+type:       new_capability | lab_test | pilot_trial | supplier_quote | market_data
+            | regulatory_step | label_change | redesign | internal_decision
+            (new_capability: a process, machine, plant or qualification the company
+            does not have today; the brief counts these first, see run-lifecycle.md)
 ```
 
 Checks (D13):
@@ -295,7 +304,7 @@ After the analysis of the new-model runs (13.12): P01, sample A and sample B all
 - Issues are `about: idea` or `about: record`; record issues do not affect the label.
 - The chair writes typed reasons and changes that must cover the standing issues, and every text that reaches the outputs passes wording checks ([run/lint.py](../src/tai/run/lint.py)).
 - The plan is the brief's fields, each owned by one planner (`phases.plan.owners`); code assembles it. The chair writes only the summary.
-- Code writes `agent_log.jsonl` and `brief.md`, numbers carry `how`, `why` or `what_would_resolve_it` by kind, a fact must name a pack file, and a deliverable run writes `outputs/<input_id>/`.
+- Code writes `agent_log.jsonl` and `brief.md`, numbers carry `how`, `why` or `what_would_resolve_it` by kind, a fact must name a document (or `prompt`), and a deliverable run writes `outputs/<input_id>/`.
 
 ## Defaults added by this page
 

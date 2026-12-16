@@ -1,7 +1,9 @@
 name: bentonite
 
-# The data pack (product profiles, raw material, equipment, market) is not stored here. It is
-# confidential and gitignored; scripts/push_pack.py attaches it under `data/` when pushing.
+# The guided pack for the bentonite environment. The environment itself (data/02_raw_material.md,
+# data/03_equipment/, data/04_market/) is confidential and gitignored; scripts/push_environment.py
+# sends it with this file. The agent creator reads this file, so it names no input to be judged
+# (see docs/environment-and-prompt.md for what stays out of the environment).
 
 team:
   min_agents: 7   # chair + critic + the five experts below, nothing more
@@ -28,31 +30,34 @@ team:
         Regulatory and compliance specialist. Judges whether the product can be legally made,
         labelled, certified and sold in the target markets, and which standards apply.
         Owns the regulatory hard constraints. Sources: data/04_market/standards.csv and the
-        product profiles.
+        prompt.
       phases: [screen, debate, plan]
       sources: [data/04_market/standards.csv, data/04_market/markets.csv]
     - id: market_pricing
       description: >-
         Market and pricing analyst. Judges market size, competitors, price points, channels and
-        realistic positioning in the target markets. Sources: data/04_market/.
+        realistic positioning in the target markets, and the sales volume the plan can expect.
+        Sources: data/04_market/.
       phases: [debate, plan]
       sources: [data/04_market/]
     - id: unit_economics
       description: >-
-        Unit-economics analyst. Builds cost per unit, margin, CAPEX and payback from the other
-        experts' figures, keeping every number labelled as fact, inference, assumption or
+        Unit-economics analyst. Builds cost per unit, margin and CAPEX from the other experts'
+        figures (code works the payback out from them), keeping every number labelled as fact, inference, assumption or
         missing. Where the data lacks a price, cost or CAPEX, gives a labelled assumption with
         why and its basis: the figures it rests on, or general industry knowledge stated as
         such; never presents an estimate as a fact.
       phases: [debate, plan]
       sources: [data/03_equipment/line_composition.csv, data/04_market/markets.csv]
-  # Every agent gets these in every turn, on top of its own `sources`. The idea under judgement
-  # (a product profile or a short note) is always in the turn message as well.
-  shared_sources: [data/README.md, data/02_raw_material.md]
+  # Primary files of every agent, on top of its own `sources`. Every agent gets every document
+  # and the prompt anyway.
+  shared_sources: [data/02_raw_material.md]
   instructions: |
-    Input ideas arrive as Russian product profiles or short notes in Russian or English;
-    agents read Russian and answer in English. The data is incomplete on purpose and some
-    profile fields contradict each other: agents must say so instead of guessing.
+    The prompt arrives as a Russian product profile or a short note in Russian or English;
+    agents read Russian and answer in English. Every product must work with the one clay
+    described in data/02_raw_material.md. The data is incomplete on purpose: the equipment data
+    covers mostly grinding mills and cat-litter lines and has no machine prices, and some
+    profile fields are drafts that contradict each other. Agents must say so instead of guessing.
 
 # Who fills which plan field. Code assembles plan.json from these fields; a field nobody delivers
 # is written as missing. Every owner takes part in the plan phase.
@@ -67,6 +72,7 @@ phases:
       claims: regulatory_compliance
       price_per_unit: market_pricing
       competitor_prices: market_pricing
+      sales_volume: market_pricing
       cost_per_unit: unit_economics
       capex: unit_economics
-      payback_months: unit_economics
+      # No payback field: code works it out from the price, sales volume, cost and CAPEX.

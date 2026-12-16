@@ -4,15 +4,22 @@ AGENT_CREATOR_MODEL   OpenRouter model id that designs the agent team.
 AGENT_MODEL_PROFILE   Picks a catalog by profile: prod (default) = config/model_catalog.yaml,
                       otherwise config/model_catalog.<profile>.yaml (dev, smoke).
 AGENT_MODEL_CATALOG   Explicit path to the model catalog YAML. Wins over AGENT_MODEL_PROFILE.
+AGENT_TEAM_GUIDANCE   Path to the team guidance (markdown) the creator reads at every bootstrap;
+                      default config/team_guidance.md. Required: a bootstrap without it fails.
 
 The catalog has no fixed schema. Code reads only the ids under `models:` (the allowlist), each
 model's optional `context_tokens` (the chair and the critic need at least 128K) and the
 optional `max_agents_per_model:` mapping (model id -> hard cap on agents using it).
 The creator gets the whole file word for word: per-model notes, rules, default mappings and
 fallback chains, so you can extend the catalog without code changes.
+
+The team guidance is markdown, also given to the creator word for word. Code reads one thing from
+it: the bullets `- **area**: ...` under the heading `## Areas every team covers`. The creator must
+name the expert covering each area (`coverage`), and the roster is checked against them.
 """
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -22,6 +29,8 @@ import yaml
 CATALOG_DIR = "config"
 DEFAULT_CATALOG_PATH = f"{CATALOG_DIR}/model_catalog.yaml"
 PROD_PROFILE = "prod"
+DEFAULT_GUIDANCE_PATH = f"{CATALOG_DIR}/team_guidance.md"
+AREAS_HEADING = "Areas every team covers"
 
 
 def catalog_path_from_env() -> str:
@@ -84,9 +93,43 @@ class ModelCatalog:
 
 
 @dataclass(frozen=True)
+class TeamGuidance:
+    """What the creator is told about picking the specialists (config/team_guidance.md)."""
+
+    text: str = ""  # the file as written, shown to the creator
+    areas: tuple[str, ...] = ()  # the areas every team covers, from the `## Areas every team covers` bullets
+
+    @classmethod
+    def parse(cls, text: str) -> "TeamGuidance":
+        section = re.search(rf"^##\s+{AREAS_HEADING}\s*$(.*?)(?=^##\s|\Z)", text, re.MULTILINE | re.DOTALL | re.IGNORECASE)
+        if section is None:
+            raise BootstrapConfigError(f"team guidance needs a `## {AREAS_HEADING}` section")
+        areas = tuple(" ".join(m.group(1).split()).casefold()
+                      for m in re.finditer(r"^\s*[-*]\s+\*\*(.+?)\*\*", section.group(1), re.MULTILINE))
+        if not areas:
+            raise BootstrapConfigError(f"team guidance: `## {AREAS_HEADING}` lists no `- **area**: ...` bullets")
+        if len(set(areas)) != len(areas):
+            raise BootstrapConfigError(f"team guidance: an area is listed twice in {list(areas)}")
+        return cls(text=text, areas=areas)
+
+    @classmethod
+    def load(cls, path: str | Path) -> "TeamGuidance":
+        try:
+            text = Path(path).read_text(encoding="utf-8")
+        except OSError as e:
+            raise BootstrapConfigError(f"cannot read team guidance {str(path)!r}: {e}") from None
+        return cls.parse(text)
+
+
+def guidance_path_from_env() -> str:
+    return os.environ.get("AGENT_TEAM_GUIDANCE", "").strip() or DEFAULT_GUIDANCE_PATH
+
+
+@dataclass(frozen=True)
 class BootstrapConfig:
     creator_model: str
     catalog: ModelCatalog
+    guidance: TeamGuidance = field(default_factory=TeamGuidance)
 
     def __post_init__(self) -> None:
         if not self.creator_model:
@@ -101,4 +144,4 @@ class BootstrapConfig:
         creator = os.environ.get("AGENT_CREATOR_MODEL", "")
         if not creator:
             raise BootstrapConfigError("AGENT_CREATOR_MODEL is not set")
-        return cls(creator, ModelCatalog.load(catalog_path_from_env()))
+        return cls(creator, ModelCatalog.load(catalog_path_from_env()), TeamGuidance.load(guidance_path_from_env()))

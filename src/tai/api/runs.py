@@ -1,10 +1,12 @@
-"""POST /runs starts a run of the active pack on one idea; GET /runs/{id} reports on it.
+"""POST /runs starts a run on the manager's prompt; GET /runs/{id} reports on it.
 
 A run takes minutes, so POST returns at once with a `run_id` and the run goes on in the
-background. The run holds its own reference to the pack it started with, so a later
-`PUT /pack` cannot change a run in flight. A run keeps its state in memory and writes state.json
-only when it ends, so GET reads a run in progress from the in-memory registry
-(`app.state.live_runs`) and a finished one from disk.
+background. It first bootstraps its own team (the agent creator reads the environment, the
+prompt, the manager's notes on the team and the attachments), then runs the phases. The run holds
+its own reference to the environment it started with, so a later `PUT /environment` cannot change
+a run in flight. A run keeps its state in memory and writes state.json only when it ends, so GET
+reads a run in progress from the in-memory registry (`app.state.live_runs`) and a finished one
+from disk.
 """
 
 import asyncio
@@ -19,14 +21,18 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, ValidationError
 
-from tai.api.deps import Provider
-from tai.api.pack import _active
+from tai.api.deps import Bootstrap, Provider
+from tai.api.environment import active
+from tai.bootstrap import Roster, RosterCreationError
+from tai.bootstrap.pack import TEXT_SUFFIXES, PackError, build_pack, check_attachments, find_leak, pack_hash, run_files
+from tai.inference import InferenceError
 from tai.run import Router, RunFailed, RunState, run_idea
 from tai.run.outputs import derive_input_id
 from tai.run.state import STATE_FILE
 
 log = logging.getLogger(__name__)
 RUN_ID = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z0-9-]+$")
+ROSTER_FILE = "roster.json"
 
 
 def runs_dir() -> Path:
@@ -35,37 +41,71 @@ def runs_dir() -> Path:
 
 
 class RunIn(BaseModel):
-    idea: str = Field(min_length=1, description="The idea: a product profile or a short note, any language.")
-    idea_source: str = Field(
-        "api",
-        description="Where the idea came from, e.g. a pack path such as data/01_product_profiles/P01_face_clay_mask.md. Recorded in the outputs.",
+    prompt: str = Field(
+        min_length=1,
+        description="What the manager asks the team to judge, in prose (markdown), any language: a product profile or a short note.",
     )
-    input_id: str | None = Field(None, description="The brief's input id (P01, IDEA-B, ...). Default: derived from idea_source.")
+    team_notes: str = Field(
+        "",
+        description=(
+            "Optional notes on the AI team, in prose: experts the manager wants, areas to stress, roles to leave out. "
+            "The agent creator follows them within fixed limits and reports each note it did not follow, with the reason."
+        ),
+    )
+    attachments: dict[str, str] = Field(
+        default_factory=dict,
+        description=f"Optional text files that come with the prompt: file name -> contents ({', '.join(TEXT_SUFFIXES)}). "
+        "The agents see them as `attachments/<name>`.",
+    )
+    source: str = Field(
+        "api",
+        description="Where the prompt came from (e.g. a profile's file name). Recorded in the outputs; never shown to the agents.",
+    )
+    input_id: str | None = Field(None, description="The brief's input id (P01, IDEA-B, ...). Default: derived from `source`.")
 
 
 router = APIRouter(prefix="/runs", tags=["runs"])
 
 
 @router.post("", status_code=202)
-async def start_run(body: RunIn, request: Request, provider: Provider) -> dict:
-    pack = _active(request)  # this run keeps this pack, whatever is pushed later
-    slug = re.sub(r"[^a-z0-9]+", "-", body.idea_source.rsplit("/", 1)[-1].lower()).strip("-")[:30] or "idea"
+async def start_run(body: RunIn, request: Request, provider: Provider, config: Bootstrap) -> dict:
+    """Start a run: bootstrap a team for this prompt, then judge it. Without an environment: 404.
+    Bad attachments, or a prompt found inside an environment document (the inputs to judge must
+    not be part of the environment): 422. A failed bootstrap fails the run (see GET)."""
+    env = active(request)  # this run keeps this environment, whatever is pushed later
+    problems = check_attachments(body.attachments)
+    if problems:
+        raise HTTPException(422, "; ".join(problems))
+    if leak := find_leak(env.files, body.prompt):
+        raise HTTPException(
+            422,
+            f"the prompt is part of the environment document {leak}: the agents would read it, and anything next "
+            "to it, as reference data. Remove the inputs to be judged from the environment",
+        )
+    slug = re.sub(r"[^a-z0-9]+", "-", body.source.rsplit("/", 1)[-1].lower()).strip("-")[:30] or "idea"
     run_id = f"{datetime.now():%Y%m%d-%H%M%S}-{slug}"
     run_dir = runs_dir() / run_id
     if run_dir.exists():
         raise HTTPException(409, f"run {run_id} already exists; retry in a second")
     run_dir.mkdir(parents=True)
-    (run_dir / "roster.json").write_text(pack.roster.model_dump_json(indent=2), encoding="utf-8")
     state = RunState(
-        run_id=run_id, pack_id=pack.pack_id, idea=body.idea, idea_source=body.idea_source,
-        input_id=body.input_id or derive_input_id(body.idea_source),
-        input_ref=body.idea_source if body.idea_source.startswith("data/") else "",
+        run_id=run_id, pack_id=pack_hash(run_files(env, body.attachments)), idea=body.prompt,
+        idea_source=body.source, input_id=body.input_id or derive_input_id(body.source),
+        team_notes=body.team_notes, attachments=sorted(body.attachments),
     )
     live: dict[str, RunState] = request.app.state.live_runs
     live[run_id] = state
 
     async def go() -> None:
         try:
+            try:
+                pack = await build_pack(env, body.prompt, body.team_notes, body.attachments, provider, config)
+            except (PackError, InferenceError, RosterCreationError) as e:
+                state.status, state.error = "failed", f"bootstrap failed: {e}"
+                state.save(run_dir)
+                log.warning("run %s: %s", run_id, state.error)
+                return
+            (run_dir / ROSTER_FILE).write_text(pack.roster.model_dump_json(indent=2), encoding="utf-8")
             await run_idea(provider, pack, state, run_dir, router=Router.from_env(provider))
         except RunFailed as e:
             log.warning("run %s failed: %s", run_id, e)
@@ -79,7 +119,12 @@ async def start_run(body: RunIn, request: Request, provider: Provider) -> dict:
     task = asyncio.create_task(go(), name=f"run-{run_id}")
     tasks.add(task)
     task.add_done_callback(tasks.discard)
-    return {"run_id": run_id, "status": "running", "pack_id": pack.pack_id}
+    return {"run_id": run_id, "status": "running", "environment_id": env.environment_id, "pack_id": state.pack_id}
+
+
+def _roster(run_dir: Path) -> Roster | None:
+    path = run_dir / ROSTER_FILE
+    return Roster.model_validate_json(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
 @router.get("/{run_id}")
@@ -99,11 +144,18 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
         except ValidationError:
             raise HTTPException(409, f"run {run_id} was written by an older version of the run state and cannot be read") from None
     last = state.turns[-1] if state.turns else None
+    roster = _roster(run_dir)
     return {
         "run_id": state.run_id,
         "status": state.status,
         "error": state.error,
-        "phase": state.phase,
+        # "bootstrap" until the team exists (a failed bootstrap stays there)
+        "phase": state.phase if roster is not None else "bootstrap",
+        "team": None if roster is None else {
+            "agents": [{"id": a.id, "name": a.name, "model": a.model, "phases": a.phases} for a in roster.agents],
+            "team_notes_not_followed": roster.team_notes_not_followed,
+            "coverage": roster.coverage,  # area of the team guidance -> the expert covering it
+        },
         "turns": len(state.turns),
         "last_turn": None if last is None else {"agent": last.agent, "phase": last.phase, "step": last.step, "status": last.status},
         "verdict": state.verdict_label,
@@ -112,6 +164,15 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
         "events": state.events,
         "outputs": {name: _read_output(run_dir / name) for name in state.outputs},
     }
+
+
+@router.get("/{run_id}/roster")
+def get_run_roster(run_id: str) -> Roster:
+    """The team bootstrapped for this run, with every agent's system prompt and the plan owners."""
+    roster = _roster(runs_dir() / run_id) if RUN_ID.match(run_id) else None
+    if roster is None:
+        raise HTTPException(404, "no such run, or its team is not bootstrapped yet")
+    return roster
 
 
 def _read_output(path: Path) -> Any:

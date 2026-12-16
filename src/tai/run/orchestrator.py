@@ -61,6 +61,7 @@ from tai.run.state import (
     InboxItem,
     Question,
     RunState,
+    STANDING,
     TurnRecord,
     TurnRules,
 )
@@ -71,6 +72,12 @@ log = logging.getLogger(__name__)
 CONTINUE_AFTER_ANSWER = "The chair has answered your question (below). Continue your task with it."
 CONTINUE_ANSWER = "The chair has answered the question you asked while answering (below). Now give your full answer."
 PLAN_CLOSING_TURNS = 3  # critic review, critic re-review, assemble
+
+
+def _ends_run(check: dict[str, Any]) -> bool:
+    """A screen check that can end the run once the critic confirms it: a fail that would stop the
+    idea. A fail of something the company can change is a blocking issue for the debate."""
+    return check["status"] == "fail" and bool(check.get("would_stop_idea", True))
 
 
 class RunFailed(Exception):
@@ -102,6 +109,7 @@ class _Run:
     def __init__(self, provider: InferenceProvider, pack: Pack, state: RunState, run_dir: Path, router: Router | None) -> None:
         self.provider, self.pack, self.state, self.router = provider, pack, state, router
         self.run_dir = run_dir
+        self.decision: dict[str, Any] | None = None  # the chair's decision, kept to write verdict.json again after the plan
         self.settings = pack.phases
 
     # --- helpers --------------------------------------------------------------------------------
@@ -272,6 +280,9 @@ class _Run:
         finally:
             ctx.chain.pop()
         cont = CONTINUE_ANSWER if question is not None else CONTINUE_AFTER_ANSWER
+        if opened := [i["id"] for i in rec.message.get("issues_opened", []) if i.get("id")]:
+            cont += (f" Your reply before the question is recorded, with the issues it opened ({', '.join(opened)}): "
+                     "do not open them again; update them if the answer changes them.")
         cont_extra = f"{extra}\n{cont}" if extra else cont
         rec2, mod2 = await self.speak(agent, ctx, step, ask=False, question=question, extra=cont_extra, rules=rules)
         return (rec2 or rec), (mod2 or mod)
@@ -343,17 +354,31 @@ class _Run:
         else:
             records = [await self.turn(a, phase, "checks") for a in order]
         checks = {a: r for a, r in zip(order, records, strict=True) if r is not None and r.message is not None}
-        # The result is derived here, never taken from the model: any failed check fails the screener.
+        # Every failed or unknown check becomes one issue, opened by code in speaking order: the
+        # finding is recorded once, and the debate or the verdict picks it up from the issue list.
+        opened = [x for r in checks.values() for x in self.state.open_check_issues(r)]
+        # The result is derived here, never taken from the model: a failed check fails the screener
+        # only when the screener says the fail would stop the idea. A fail of a specification the
+        # company can meet by its own work (would_stop_idea false) is a blocking issue for the debate,
+        # not a reason to end the run (bench 1512i: P02 ended not_valid on the profile's 90 µm against
+        # a 40 µm standard the listed mills reach, a check its own screener marked false).
         failing = {
             a: r.message["screen_check"] for a, r in checks.items()
-            if any(c["status"] == "fail" for c in r.message["screen_check"]["checks"])
+            if any(_ends_run(c) for c in r.message["screen_check"]["checks"])
         }
         names = ", ".join(f"`{a}`" for a in failing)
+        listed = "; ".join(f"{x} ({i.severity}, {i.status}, from `{i.opened_by}`): {i.title}" for x in opened if (i := self.state.issue(x)))
+        extra = f"Screeners that reported fail: {names}. Give exactly one review for each of them." if failing \
+            else "No screener reported fail; `fail_reviews` stays empty."
+        if listed:
+            extra += f"\nIssues code opened from the checks (do not open them again): {listed}."
         review = await self.turn(
-            CRITIC_ID, phase, "critic_review", rules=TurnRules(fail_agents=frozenset(failing)),
-            extra=f"Screeners that reported fail: {names}. Give exactly one review for each of them." if failing
-            else "No screener reported fail; `fail_reviews` stays empty.",
+            CRITIC_ID, phase, "critic_review", rules=TurnRules(fail_agents=frozenset(failing), mergeable=frozenset(opened)),
+            extra=extra,
         )
+        if review is not None and review.message is not None:
+            # One finding seen by two screeners becomes one issue (the critic names the sets).
+            self.state.merge_duplicates(review.message.get("duplicates") or [], review.n)
         if not failing:
             return False
         if review is None or review.message is None:
@@ -361,9 +386,12 @@ class _Run:
             self.event("screen: the critic did not review the fails; continuing to the debate")
             return False
         for fr in review.message["fail_reviews"]:
-            if fr["confirmed"] and fr["agent"] in failing:
-                failed_checks = [c for c in failing[fr["agent"]]["checks"] if c["status"] == "fail"]
-                self.state.screen_fails.append({"agent": fr["agent"], "critic_reason": fr["reason"], "checks": failed_checks})
+            # A fail the critic finds a change would meet is not confirmed, whatever `confirmed` says.
+            if fr["confirmed"] and not fr["fixable_by_change"] and fr["agent"] in failing:
+                ids = list(dict.fromkeys(self.state.kept(c["issue_id"]) for c in failing[fr["agent"]]["checks"] if _ends_run(c)))
+                for x in ids:
+                    self.state.confirm_fail(x, review.n, fr["reason"])
+                self.state.screen_fails.append({"agent": fr["agent"], "critic_reason": fr["reason"], "issue_ids": ids})
         return bool(self.state.screen_fails)
 
     async def debate(self) -> None:
@@ -409,8 +437,12 @@ class _Run:
     async def _explain_screen_fail(self) -> None:
         state = self.state
         state.verdict_label, state.verdict_method = state.computed_label(), "screen_fail"
-        lines = [f"- `{f['agent']}`: {f['critic_reason']}" for f in state.screen_fails]
-        extra = f"The verdict set by code is `{state.verdict_label}`. There was no debate.\nConfirmed fails:\n" + "\n".join(lines)
+        lines = [f"- `{f['agent']}` ({', '.join(f['issue_ids'])}): {f['critic_reason']}" for f in state.screen_fails]
+        ruling = ", ".join(i.id for i in state.idea_issues("blocking", ("infeasible",)))
+        extra = (
+            f"The verdict set by code is `{state.verdict_label}`. There was no debate.\nConfirmed fails:\n" + "\n".join(lines)
+            + f"\nIssues that rule the idea out (your reasons must cite them, together): {ruling}."
+        )
         record = await self.turn(CHAIR_ID, PhaseId.VERDICT, "explain", extra=extra)
         assert record is not None and record.message is not None
         explanation = record.message["explanation"]
@@ -423,12 +455,16 @@ class _Run:
             raise self.fail("the debate produced no expert turn")
         names = ", ".join(f"`{a}`" for a in debaters)
         to_settle = [i.id for i in state.issues if i.about == "idea" and i.status in ("answered", "infeasible")]
+        standing = [i.id for i in state.issues if i.about == "idea" and i.status in STANDING and not i.merged_into]
         opinion = await self.turn(
-            CRITIC_ID, phase, "critic_final",
-            extra=f"Debate experts: {names}.\nIssues to settle (answered or infeasible): {', '.join(to_settle) or 'none'}.",
+            CRITIC_ID, phase, "critic_final", rules=TurnRules(mergeable=frozenset(standing)),
+            extra=f"Debate experts: {names}.\nIssues to settle (answered or infeasible): {', '.join(to_settle) or 'none'}."
+                  f"\nStanding idea issues you may merge as duplicates: {', '.join(standing) or 'none'}.",
         )
         if opinion is not None and opinion.message is not None:
             state.critic_opinion = opinion.message["final_opinion"]
+            # One finding recorded by several experts becomes one issue before the label is set.
+            state.merge_duplicates(opinion.message.get("duplicates") or [], opinion.n)
         fq = await self.turn(CHAIR_ID, phase, "final_question", extra=f"Debate experts who would answer, in order: {names}.")
         assert fq is not None and fq.message is not None
         question = (fq.message["final_question"]["question"] or "").strip()
@@ -452,8 +488,15 @@ class _Run:
             CHAIR_ID, phase, "decide", rules=TurnRules(positions_for=frozenset(debaters)), extra=self.decide_extra(names),
         )
         assert record is not None and record.message is not None
-        decision = record.message["decision"]
+        self.decision = decision = record.message["decision"]
         state.outputs.append(write_verdict(state, self.run_dir, self.pack.roster, decision=decision).name)
+
+    def rewrite_verdict(self) -> None:
+        """verdict.json again, after the plan, with the blocking issues the plan left standing
+        (bench 15.12: the plan's CAPEX was over the budget, verdict.json said only that the fit
+        was unproven). The label and the chair's texts stay as they were."""
+        if self.decision is not None:
+            write_verdict(self.state, self.run_dir, self.pack.roster, decision=self.decision)
 
     def decide_extra(self, names: str) -> str:
         state, label = self.state, self.state.verdict_label
@@ -494,7 +537,7 @@ class _Run:
         order = [a for a in self.experts(phase) if self.settings.plan.fields_of(a)]
         for a in self.experts(phase):
             if a not in order:
-                self.event(f"plan: {a} owns no plan field (pack.yaml phases.plan.owners); it does not draft")
+                self.event(f"plan: {a} owns no plan field (the roster's plan_owners); it does not draft")
         if not order:
             self.event("plan: no planner owns a plan field; no plan written")
             return
@@ -521,7 +564,10 @@ class _Run:
                 raise self.fail(f"plan: no section from {lost}, who own {fields}; no plan written")
             if self.room(phase, 1 + PLAN_CLOSING_TURNS):
                 review = _Ctx(phase, order=order, can_call_critic=False, ignore_next=True)
-                await self.speak(CRITIC_ID, review, "critic_review", ask=False)
+                rules, extra = self._plan_review_rules()
+                rec, _ = await self.speak(CRITIC_ID, review, "critic_review", ask=False, rules=rules, extra=extra)
+                if rec is not None and rec.message is not None:
+                    state.merge_duplicates(rec.message.get("duplicates") or [], rec.n)
             revised: list[str] = []
             for _ in range(self.settings.plan.max_revisions):
                 targets = [
@@ -544,10 +590,14 @@ class _Run:
                     await self.apply_next(rctx, mod, "critic_review")
             if revised and self.room(phase, 2):
                 names = ", ".join(f"`{a}`" for a in dict.fromkeys(revised))
-                await self.turn(CRITIC_ID, phase, "critic_rereview", extra=f"Revised sections: {names}.")
+                rules, extra = self._plan_review_rules()
+                rec = await self.turn(CRITIC_ID, phase, "critic_rereview", rules=rules, extra=f"Revised sections: {names}.\n{extra}")
+                if rec is not None and rec.message is not None:
+                    state.merge_duplicates(rec.message.get("duplicates") or [], rec.n)
         except _PhaseCapped as e:
             self.event(f"plan: the phase cap stopped the plan before the summary: {e}")
             state.outputs.append(write_plan(state, self.run_dir, sections, owners, None).name)
+            self.rewrite_verdict()
             return
         delivered = ", ".join(f"`{f}`" for f in owners if owners[f] in sections) or "none"
         outline: dict[str, Any] | None = None
@@ -558,6 +608,23 @@ class _Run:
         except _PhaseCapped as e:
             self.event(f"plan: no room for the plan summary: {e}")
         state.outputs.append(write_plan(state, self.run_dir, sections, owners, outline).name)
+        self.rewrite_verdict()
+
+    def _plan_review_rules(self) -> tuple[TurnRules, str]:
+        """The plan critic's review sees the issues still standing from before the plan, so that it
+        cites them instead of opening them again, and may merge an issue opened in the plan into the
+        earlier one it repeats (bench 1512i: P08's plan review opened "Perlite grinding step asserted
+        without a grinding-sequence trial" next to the debate's "Grinding sequence for expanded
+        perlite undefined"; the titles share too few words for the lexical repeat check)."""
+        state = self.state
+        standing = [i for i in state.issues if i.about == "idea" and i.status in STANDING and not i.merged_into]
+        earlier = [i for i in standing if i.phase != PhaseId.PLAN]
+        lines = "\n".join(f"- {i.id} ({i.severity}, {i.status}, `{i.against_agent or 'unassigned'}`): {i.title}" for i in earlier)
+        extra = (
+            "Issues still standing from before the plan (cite them; do not open them again):\n" + (lines or "(none)")
+            + f"\nIssues you may merge as duplicates: {', '.join(i.id for i in standing) or 'none'}."
+        )
+        return TurnRules(mergeable=frozenset(i.id for i in standing)), extra
 
     def check_label(self) -> None:
         """The published label must still follow from the issue list at the end of the run. Issues

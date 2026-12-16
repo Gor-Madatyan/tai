@@ -6,7 +6,7 @@ Implementation plan · 13 December 2026 · working tree on `speaking-model` abov
 
 This is a proposal. The current [turn layer](turn-layer.md) still retries. The evidence below comes from the saved runs, the local source, 27 passing offline tests and additional fake-provider probes. No new model calls were made.
 
-**Status, 13.12.2026.** The six P0 reproductions and the P1 lint case below are fixed in the working tree, each with a regression test (37 offline tests; 40 with the typed plan fields). The fixes are in the table's last column. From step 3, the plan fields are typed (proposals A, C, D) and labelled assumptions are allowed (E): see the [handoff](handoff.md#typed-plan-fields-and-labelled-assumptions-1312). From step 2, a roster records the contract it was made for and an older one is refused (B, code side); `brief.md` is rendered within 500 words (step 5). The rest of steps 1–6 of the [implementation order](#implementation-order) is still open, and the turn layer still retries. Replaying the five saved runs: none would have failed or been rejected under the new rules. 18 plan-phase status changes to earlier issues (A 5, P01 8, P02 5) would have been kept as notes, and the answers to the final question in sample A would have left I19, I20 and I21 `open` instead of `answered` after the critic's final review.
+**Status, 13.12.2026.** The six P0 reproductions and the P1 lint case below are fixed in the working tree, each with a regression test (37 offline tests; 40 with the typed plan fields). The fixes are in the table's last column. From step 3, the plan fields are typed (proposals A, C, D) and labelled assumptions are allowed (E): see the [handoff](handoff-history.md#typed-plan-fields-and-labelled-assumptions-1312). From step 2, a roster records the contract it was made for and an older one is refused (B, code side); `brief.md` is rendered within 500 words (step 5). The rest of steps 1–6 of the [implementation order](#implementation-order) is still open, and the turn layer still retries. Replaying the five saved runs: none would have failed or been rejected under the new rules. 18 plan-phase status changes to earlier issues (A 5, P01 8, P02 5) would have been kept as notes, and the answers to the final question in sample A would have left I19, I20 and I21 `open` instead of `answered` after the critic's final review.
 
 [Evidence](#evidence-from-the-five-runs) · [Reproductions](#risks-reproduced-offline) · [Build sequence](#implementation-order) · [Cost](#cost-and-latency-priorities) · [A–G review](#disposition-of-the-existing-proposals) · [Release checks](#release-checklist)
 
@@ -17,11 +17,11 @@ This is a proposal. The current [turn layer](turn-layer.md) still retries. The e
 3. **Complete or explicitly failed.** A successful run meets all required coverage, grounding and output checks. A failure leaves a private diagnostic trace and preserves the previous deliverable. An unavailable market price and a crashed planner are different outcomes.
 4. **Lower cost per usable judgment.** Count rejected work, failed runs, routing and bootstrap. A cheaper run that omits the difficult cases fails the quality test.
 
-Keep the [agreed design](handoff.md#decisions) including OpenRouter only, a generic engine with pack-owned domain rules, fixed experts, creator order, chair moderation, expert isolation, append-only pools with all documents, critic review, code-derived labels and no resume. Keep the existing screen and final-answer concurrency exceptions. Preserve the labelled-number rule, data confidentiality and no supplier contact. Never edit a generated result to make it pass.
+Keep the [agreed design](handoff-history.md#decisions) including OpenRouter only, a generic engine with pack-owned domain rules, fixed experts, creator order, chair moderation, expert isolation, append-only pools with all documents, critic review, code-derived labels and no resume. Keep the existing screen and final-answer concurrency exceptions. Preserve the labelled-number rule, data confidentiality and no supplier contact. Never edit a generated result to make it pass.
 
 ## Evidence from the five runs
 
-The baseline is `outputs/dev/newfmt-1312/<input_id>/trace/state.json` with the adjacent deliverables. It uses the same stale smoke roster throughout. The raw files are private and gitignored. For the timeline see the [handoff](handoff.md#smoke-run-of-the-new-format-1312).
+The baseline is `outputs/dev/newfmt-1312/<input_id>/trace/state.json` with the adjacent deliverables. It uses the same stale smoke roster throughout. The raw files are private and gitignored. For the timeline see the [handoff](handoff-history.md#smoke-run-of-the-new-format-1312).
 
 | Input | Verdict | Turns | Extra attempts | Prompt tokens less cache reads | Completion tokens | Brief words |
 |---|---|---:|---:|---:|---:|---:|
@@ -217,7 +217,7 @@ Keep `session_id` and stable prefixes. Measure cache reads and writes by model, 
 
 ## Disposition of the existing proposals
 
-| [Handoff item](handoff.md#harness-contract-proposal-1312) | Recommendation |
+| [Handoff item](handoff-history.md#harness-contract-proposal-1312) | Recommendation |
 |---|---|
 | A · one field specification | **Build first.** Test actual emitted instructions and accepted values, including hidden and conflicting caps. |
 | B · role and process separation | **Build.** Compose process rules in code and validate every loaded roster. A keyword blacklist alone misses paraphrases. |
@@ -253,6 +253,6 @@ For the older [optimization list](harness-optimization.md), implement measuremen
   - public-field validation (no record ids in the critic's opinion or in issue details);
   - dropping the turn-level retry, which waits until a run shows 0–1 retries.
 
-See [handoff.md](handoff.md#session-close-1312-what-is-done-what-is-left).
+See [handoff.md](handoff-history.md#session-close-1312-what-is-done-what-is-left).
 
-**Update (13.12, after session close):** public-field validation is built: idea-issue titles and details, screen evidence and the critic's opinion name no internal ids, and the opinion cites no record issue. The work is merged into `main`. Still open: dropping the turn-level retry. See [handoff.md](handoff.md#public-field-validation-decisions-and-merge-1312).
+**Update (13.12, after session close):** public-field validation is built: idea-issue titles and details, screen evidence and the critic's opinion name no internal ids, and the opinion cites no record issue. The work is merged into `main`. Still open: dropping the turn-level retry. See [handoff.md](handoff-history.md#public-field-validation-decisions-and-merge-1312).

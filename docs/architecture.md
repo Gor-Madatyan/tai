@@ -7,7 +7,7 @@ The design follows a few decisions, and most of the code exists to enforce them:
 1. **Code runs the process; the chair moderates inside it.** The phase order, the speaking order (fixed by the creator at bootstrap), the caps, a forced `not_valid` after a confirmed screen fail, and the output files are decided in Python. Inside a phase the chair (an LLM) chooses what each agent is told, who answers a question, whom to skip and when the phase has done its job, and at the end of the debate it decides the verdict. Code checks every one of those choices before it takes effect. See [speaking-model.md](speaking-model.md).
 2. **LLMs fill in structured messages, and code checks them.** Every turn returns JSON against a strict schema generated from pydantic models. Code then checks the reply against the run state and the rules of the turn (unknown ids, misused number kinds, a premature `end_phase`, a note that names another agent to an expert). A reply that fails goes back to the model with the problems listed.
 3. **Every number is labelled.** Agents may state a number only as a ledger entry `{label, value, unit, kind, source}`, with kind `fact`, `inference`, `assumption` or `missing`. The output writers refuse any bare JSON number (a hard rule of the brief).
-4. **Generic engine, domain pack.** Nothing in `src/` mentions bentonite. The pack supplies the documents, the team hints (`team:`) and the cap overrides (`phases:`). A creator LLM designs the agents from the pack at bootstrap.
+4. **Generic engine; environment and prompt kept apart.** Nothing in `src/` mentions bentonite. The environment supplies the reference documents and, optionally, a guided `pack.yaml` with team hints (`team:`) and cap overrides (`phases:`). The manager's prompt (prose, with optional notes on the team and text attachments) comes with each run, and a creator LLM designs the agents for that run at its start. The inputs to be judged never sit in the environment. See [environment-and-prompt.md](environment-and-prompt.md).
 5. **One gateway.** All model calls go through OpenRouter's OpenAI-compatible API, behind a small provider interface.
 
 ## Packages
@@ -16,18 +16,19 @@ The design follows a few decisions, and most of the code exists to enforce them:
 src/tai/
   inference/      provider-neutral chat and decision-model interface + OpenRouter implementation
   orchestrator/   phases.py: the fixed phase table, transitions, caps (pure, no I/O)
-  bootstrap/      pack parsing, model catalog, team hints, the creator call, the roster
+  bootstrap/      environment and run documents, pack.yaml parsing, the leak check, model catalog, team hints, the creator call, the roster
   run/            the turn layer and the orchestrator loop
     schema.py       steps and per-step message models / JSON schemas
     state.py        RunState: ledger, issues, questions, pools, inboxes, turns, check_message, apply_turn, computed_label
     lint.py         wording checks on the texts that reach the outputs
+    money.py        the plan's money chain: unit checks, and the payback worked out by code
     context.py      an agent's pool as chat messages, and the message for its next turn
     turn.py         run_turn: call, check, retry (on a copy), apply, append to the pool
     router.py       routes a question with a decision model (Perplexity Decider on OpenRouter)
     orchestrator.py run_idea: the sequential phase runners, moderation, questions, the verdict
     outputs.py      verdict.json, plan.json, agent_log.jsonl, brief.md writers + bare-number guard
-  api/            FastAPI app: PUT/GET /pack, POST/GET /runs
-scripts/          push_pack.py, run_idea.py, run_turn.py (CLI entry points)
+  api/            FastAPI app: PUT/GET /environment, POST/GET /runs, GET /runs/{id}/roster
+scripts/          push_environment.py, run_idea.py, run_turn.py (CLI entry points)
 config/           model catalogs per profile (prod, dev, smoke)
 domain_packs/     bentonite/pack.yaml
 tests/            offline orchestrator tests with a fake provider
@@ -51,11 +52,12 @@ api ──► run ──► bootstrap ──► orchestrator.phases
 |--------|-------|----------|-------|
 | `InferenceProvider` / `ChatModel` / `DecisionModel` | [inference/base.py](../src/tai/inference/base.py) | process | HTTP pool and credentials. `chat_model(id).complete(ChatRequest)` returns a `ChatResponse`; `decision_model(id).choose(ChoiceRequest)` returns probabilities over options |
 | `BootstrapConfig` / `ModelCatalog` | [bootstrap/config.py](../src/tai/bootstrap/config.py) | process | creator model id, and the catalog text plus its allowlist of model ids and their context sizes |
-| `TeamHints` | [bootstrap/roster.py](../src/tai/bootstrap/roster.py) | per pack | `team:` section: agent count, required roles (with pinned phases and primary files), shared primary files, instructions |
-| `PhaseSettings` | [orchestrator/phases.py](../src/tai/orchestrator/phases.py) | per pack | `phases:` section: caps, passes, revisions, `screen.parallel`, the plan fields' owners (`plan.owners`) |
-| `Roster` / `AgentSpec` | [bootstrap/roster.py](../src/tai/bootstrap/roster.py) | per pack push | the team the creator designed, with the speaking order per phase (`order`) |
-| `Pack` | [bootstrap/pack.py](../src/tai/bootstrap/pack.py) | per push (in memory) | files, team, phases and roster. Immutable as far as a run is concerned |
-| `RunState` | [run/state.py](../src/tai/run/state.py) | per run (in memory; `state.json` at the end) | idea, input id, brief, ledger, issues, questions, one message pool and inbox per agent, turns, counters, the critic's final opinion, verdict |
+| `Environment` | [bootstrap/pack.py](../src/tai/bootstrap/pack.py) | per `PUT /environment` (in memory) | the reference documents, `pack.yaml` if any, and its parsed `team` and `phases`; `environment_id` |
+| `TeamHints` | [bootstrap/roster.py](../src/tai/bootstrap/roster.py) | per environment | `team:` section: agent count, required roles (with pinned phases and primary files), shared primary files, instructions; defaults without `pack.yaml` |
+| `PhaseSettings` | [orchestrator/phases.py](../src/tai/orchestrator/phases.py) | per environment, then per run | `phases:` section: caps, passes, revisions, `screen.parallel`, the plan owners the pack fixes; in a run's `Pack`, every plan owner (`plan.owners`) |
+| `Roster` / `AgentSpec` | [bootstrap/roster.py](../src/tai/bootstrap/roster.py) | per run (`roster.json`) | the team the creator designed for this prompt: agents with primary files, the speaking order per phase (`order`), `plan_owners`, `team_notes_not_followed` |
+| `Pack` | [bootstrap/pack.py](../src/tai/bootstrap/pack.py) | per run (in memory) | the run's documents (environment plus `attachments/`), team, phases and roster. Immutable as far as the run is concerned |
+| `RunState` | [run/state.py](../src/tai/run/state.py) | per run (in memory; `state.json` at the end) | the prompt (`idea`), where it came from (`idea_source`, never shown to agents), the team notes and attachment names, input id, brief, ledger, issues, questions, one message pool and inbox per agent, turns, counters, the critic's final opinion, verdict |
 | `StepSpec` | [run/schema.py](../src/tai/run/schema.py) | static | for each (phase, step, role): the task text, the payload model and the envelope kind |
 | `TurnRules` | [run/state.py](../src/tai/run/state.py) | per turn | what the orchestrator lets this reply do (members, route targets, whether `end_phase` is allowed, ...) |
 | `Router` | [run/router.py](../src/tai/run/router.py) | per run | the decision model and its threshold, or none |
@@ -63,13 +65,18 @@ api ──► run ──► bootstrap ──► orchestrator.phases
 ## End-to-end flow
 
 ```
-            ┌───────────── bootstrap (once per pack push) ─────────────┐
-pack dir ──►│ read_tree ─► parse_pack ─► create_roster (1 LLM call,    │──► Pack (in memory)
-+ data/     │   (files)    (team:, phases:,   ≤3 attempts) ─►          │    + roster.json
-            │              source patterns)   attach_sources           │
-            └──────────────────────────────────────────────────────────┘
+environment docs ──► build_environment ──► Environment (in memory; no LLM call)
++ pack.yaml?          (text only, pack.yaml's team:, phases:, source patterns)
                                      │
-idea text ──► RunState(idea) ──► run_idea(provider, pack, state, run_dir, router)
+prompt + team notes ──► find_leak (refuse a prompt found in the environment)
++ attachments                        │
+            ┌───────────── bootstrap (once per run) ───────────────────┐
+            │ create_roster (1 LLM call, ≤3 attempts: environment,      │──► Pack (in memory)
+            │ attachments, prompt, notes) ─► assemble_pack ─►           │    + roster.json
+            │ attach_sources                                            │
+            └───────────────────────────────────────────────────────────┘
+                                     │
+prompt ──► RunState(idea) ──► run_idea(provider, pack, state, run_dir, router)
                                      │
         intake ─► screen ─┬─► debate ─► verdict ─┬─► plan ─► done
                           └──(confirmed fail)──► verdict └─(not_valid)─► done
@@ -88,14 +95,14 @@ idea text ──► RunState(idea) ──► run_idea(provider, pack, state, run
 
 There are two ways to drive it, and both use the same code path:
 
-- **Server** ([api/](../src/tai/api/)): `PUT /pack` runs bootstrap and keeps the pack in `app.state.pack`. `POST /runs` takes a reference to the active pack, writes `roster.json`, registers the fresh state in `app.state.live_runs` and starts `run_idea` as a background `asyncio` task. `GET /runs/{id}` reads a running run from that registry and a finished one from `state.json`, so it also works for runs from before a restart.
-- **CLI** ([scripts/run_idea.py](../scripts/run_idea.py)): reads the pack and `data/` from disk, either bootstraps or loads a saved roster (`--roster`), then calls `run_idea` directly. [scripts/run_turn.py](../scripts/run_turn.py) runs a single turn against a new or existing run dir, for debugging one agent and step.
+- **Server** ([api/](../src/tai/api/)): `PUT /environment` checks the documents and keeps them in `app.state.environment`. `POST /runs` takes a reference to the active environment, checks the attachments and the prompt (`find_leak`), registers the fresh state in `app.state.live_runs` and starts a background `asyncio` task that bootstraps the team (`build_pack`), writes `roster.json` and runs `run_idea`. `GET /runs/{id}` reads a running run from that registry and a finished one from `state.json`, so it also works for runs from before a restart.
+- **CLI** ([scripts/run_idea.py](../scripts/run_idea.py)): reads the environment (`--env`, default the bentonite one, and `--pack`'s `pack.yaml`) and the prompt (`--idea`, from `--data`) from disk, refuses a prompt found in the environment, either bootstraps or loads a saved roster (`--roster`), then calls `run_idea` directly. [scripts/run_turn.py](../scripts/run_turn.py) runs a single turn against a new or existing run dir, for debugging one agent and step.
 
 ## What is deterministic and what is not
 
 | Decided by code (deterministic) | Decided by an LLM |
 |---------------------------------|-------------------|
-| Phase order and transitions (`next_phase`) | Team design: ids beyond the required ones, models, prompts, budgets, phase tags (creator) |
+| Phase order and transitions (`next_phase`) | Team design for each prompt: ids beyond the required ones, models, prompts, budgets, phase tags, plan owners the pack does not fix, primary files; which team notes to follow (creator) |
 | One turn at a time (final answers concurrently; screen checks only with `screen.parallel`); the creator's order applied; moderation after every expert or critic turn | Content of every reply; the speaking order (creator) |
 | Caps, retries, the 180 s call deadline and when a turn counts as failed; slips with a clear intent fixed instead of retried; a failed chair turn fails the run | Whether a screen check fails, and whether the critic confirms it |
 | Ledger ids, issue ids and question ids; issues and numbers inserted word for word into notes | What the chair tells each agent; which issues get opened, answered, resolved or marked as data gaps |

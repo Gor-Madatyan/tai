@@ -5,8 +5,9 @@ This is an internship selection task (Analysed.ai × ACT College). AI use is exp
 The agreed core, in short:
 
 - OpenRouter is the only LLM gateway.
-- A generic engine plus a domain pack (`domain_packs/bentonite/`).
-- Bootstrap creates a fixed set of experts.
+- A generic engine. Two inputs: the environment (reference documents, pushed once, with an optional guided `domain_packs/bentonite/pack.yaml`) and the manager's prompt (prose, with optional team notes and text attachments). People write only markdown or CSV.
+- Bootstrap creates the set of experts per run, from the environment and the prompt; a guided pack fixes the parts that must stay stable.
+- The inputs to be judged (product profiles, sample ideas, `data/README.md`) never go into the environment, so the evaluation stays fair.
 - The orchestrator is code (a state machine).
 
 ## Hard rules (from the brief)
