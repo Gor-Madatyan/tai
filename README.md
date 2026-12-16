@@ -26,7 +26,7 @@ uv run pytest                      # offline tests, no API calls
 # CLI: bootstrap a team and run one idea on the bentonite environment
 uv run python scripts/run_idea.py --idea sample:C
 
-# Server
+# Server, with the web interface at http://localhost:8000/ui/
 uv run uvicorn tai.api.app:app --port 8000
 uv run python scripts/push_environment.py --name bentonite
 curl -X POST localhost:8000/runs -H 'content-type: application/json' -d '{"prompt": "..."}'
@@ -36,6 +36,7 @@ The bentonite data pack lives in `data/`. It is confidential and gitignored, so 
 
 - CLI options, dev and deliverable runs: [docs/running.md](docs/running.md)
 - HTTP API: [docs/api.md](docs/api.md)
+- Web interface (push the environment, start runs, read the outputs in a browser): [docs/web.md](docs/web.md)
 
 ## Configuration
 
@@ -51,6 +52,7 @@ The bentonite data pack lives in `data/`. It is confidential and gitignored, so 
 | `TAI_ROUTER_MODEL` | Decision model that routes agents' questions (default `perplexity/pplx-decider-v1.3:free`; `off`: the chair always routes). |
 | `TAI_ROUTER_THRESHOLD` | Minimum top probability for the router's choice (default 0.6). |
 | `TAI_RUNS_DIR` | Where the server writes runs (default `outputs/dev/`). |
+| `TAI_WEB_DIR` | The web interface's folder, served at `/ui/` (default `web/`; not served when the folder is missing). |
 | `TAI_INFERENCE_PROVIDER` | Provider implementation (default and only value: `openrouter`). |
 
 The server refuses to start if `AGENT_CREATOR_MODEL` is missing or the catalog cannot be read. Relative paths are resolved against the working directory.
@@ -94,6 +96,7 @@ Then bump `ROSTER_CONTRACT`, and raise `MAX_AGENTS` if the team needs the room.
 
 ```
 src/tai/      the engine (inference, orchestrator, bootstrap, run, api)
+web/          the web interface (static HTML, CSS and JS), served by the server at /ui/
 scripts/      push_environment.py, run_idea.py, run_turn.py
 config/       model catalogs per profile, team guidance
 team_notes/   bentonite.md: optional team notes for the bentonite runs

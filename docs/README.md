@@ -14,7 +14,7 @@ The engine is generic. A run has two inputs:
 
 Every run bootstraps its own team from both. Code runs the process as a fixed state machine: the phases, the speaking order, the caps and the checks. Inside a phase the chair (an LLM) moderates, and code checks each of its choices. Code sets the verdict label from the issue list. All LLMs fill in structured messages, which code checks and folds into the run state.
 
-These pages describe `main` as of commit `b77d909` plus the docs clean-up of 16.12.2026.
+These pages describe `main` as of commit `0e5c825` plus the web interface of 16.12.2026.
 
 ## Reading order
 
@@ -35,6 +35,7 @@ Reference:
 
 - [glossary.md](glossary.md)
 - [api.md](api.md): the HTTP API
+- [web.md](web.md): the web interface
 - [running.md](running.md): the CLI, dev and deliverable runs, tests
 - [history/](history/README.md): the dated log of decisions, runs and fixes, and archived proposals
 

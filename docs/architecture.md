@@ -27,7 +27,8 @@ src/tai/
     router.py       routes a question with a decision model (Perplexity Decider on OpenRouter)
     orchestrator.py run_idea: the sequential phase runners, moderation, questions, the verdict
     outputs.py      verdict.json, plan.json, agent_log.jsonl, brief.md writers + bare-number guard
-  api/            FastAPI app: PUT/GET /environment, POST/GET /runs, GET /runs/{id}/roster
+  api/            FastAPI app: PUT/GET /environment, POST /runs, GET /runs, GET /runs/{id}, GET /runs/{id}/roster; serves web/ at /ui/
+web/              the web interface: index.html, app.js, style.css (static, no build step)
 scripts/          push_environment.py, run_idea.py, run_turn.py (CLI entry points)
 config/           model catalogs per profile (prod, dev, smoke), team guidance
 team_notes/       bentonite.md: optional manager's notes asking for the usual bentonite team
@@ -94,7 +95,7 @@ prompt ──► RunState(idea) ──► run_idea(provider, pack, state, run_di
 
 There are two ways to drive it, and both use the same code path:
 
-- **Server** ([api/](../src/tai/api/)): `PUT /environment` checks the documents and keeps them in `app.state.environment`. `POST /runs` takes a reference to the active environment, checks the attachments and the prompt (`find_leak`), registers the fresh state in `app.state.live_runs` and starts a background `asyncio` task that bootstraps the team (`build_pack`), writes `roster.json` and runs `run_idea`. `GET /runs/{id}` reads a running run from that registry and a finished one from `state.json`, so it also works for runs from before a restart.
+- **Server** ([api/](../src/tai/api/)): `PUT /environment` checks the documents and keeps them in `app.state.environment`. `POST /runs` takes a reference to the active environment, checks the attachments and the prompt (`find_leak`), registers the fresh state in `app.state.live_runs` and starts a background `asyncio` task that bootstraps the team (`build_pack`), writes `roster.json` and runs `run_idea`. `GET /runs/{id}` reads a running run from that registry and a finished one from `state.json`, so it also works for runs from before a restart. `GET /runs` lists every run in `TAI_RUNS_DIR` and in memory. The app serves the static web interface in `web/` at `/ui/` (see [web.md](web.md)).
 - **CLI** ([scripts/run_idea.py](../scripts/run_idea.py)): reads the environment (`--env`, default the bentonite one), the prompt (`--idea`, from `--data`), the team notes (`--team-notes`) and attachments (`--attach`) from disk, refuses a prompt found in the environment, either bootstraps or loads a saved roster (`--roster`), then calls `run_idea` directly. [scripts/run_turn.py](../scripts/run_turn.py) runs a single turn against a new or existing run dir, for debugging one agent and step.
 
 ## What is deterministic and what is not
@@ -123,6 +124,7 @@ Rosters are not reproducible: the creator runs at temperature 0.2 with a seed, b
 | `AGENT_CREATOR_MODEL` | env (required) | [bootstrap/config.py](../src/tai/bootstrap/config.py) |
 | `AGENT_MODEL_PROFILE` / `AGENT_MODEL_CATALOG` | env, choosing `config/model_catalog[.<profile>].yaml` | same |
 | `TAI_RUNS_DIR` | env (default `outputs/dev`) | [api/runs.py](../src/tai/api/runs.py) (server only; the CLI uses `--out`) |
+| `TAI_WEB_DIR` | env (default `web`) | [api/app.py](../src/tai/api/app.py) (served at `/ui/` when the folder exists) |
 | `TAI_ROUTER_MODEL`, `TAI_ROUTER_THRESHOLD` | env (default `perplexity/pplx-decider-v1.3:free`, 0.6; `off` disables) | [run/router.py](../src/tai/run/router.py) |
 | Team guidance | [config/team_guidance.md](../config/team_guidance.md) (`AGENT_TEAM_GUIDANCE` for another path) | [bootstrap/config.py](../src/tai/bootstrap/config.py) |
 | Team notes, attachments | per run: `POST /runs` body, or `--team-notes` / `--attach` | [bootstrap/creator.py](../src/tai/bootstrap/creator.py) |

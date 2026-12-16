@@ -122,6 +122,36 @@ async def start_run(body: RunIn, request: Request, provider: Provider, config: B
     return {"run_id": run_id, "status": "running", "environment_id": env.environment_id, "pack_id": state.pack_id}
 
 
+@router.get("")
+async def list_runs(request: Request) -> list[dict[str, Any]]:
+    """Every run in TAI_RUNS_DIR and in memory, newest first: id, status, phase, verdict, input id,
+    source and start time. A directory with no state.json and no run in memory was cut short
+    (for example by a restart): its status is `interrupted`."""
+    live: dict[str, RunState] = request.app.state.live_runs
+    root = runs_dir()
+    ids = set(live) | ({p.name for p in root.iterdir() if p.is_dir() and RUN_ID.match(p.name)} if root.is_dir() else set())
+    out = []
+    for run_id in sorted(ids, reverse=True):
+        run_dir = root / run_id
+        state = live.get(run_id)
+        if state is None and (run_dir / STATE_FILE).exists():
+            try:
+                state = RunState.load(run_dir)
+            except ValidationError:
+                state = None
+        if state is None:
+            out.append({"run_id": run_id, "status": "interrupted", "phase": None, "verdict": None,
+                        "input_id": None, "source": None, "created": None})
+            continue
+        out.append({
+            "run_id": run_id, "status": state.status,
+            "phase": state.phase if (run_dir / ROSTER_FILE).exists() else "bootstrap",
+            "verdict": state.verdict_label, "input_id": state.input_id, "source": state.idea_source,
+            "created": state.created,
+        })
+    return out
+
+
 def _roster(run_dir: Path) -> Roster | None:
     path = run_dir / ROSTER_FILE
     return Roster.model_validate_json(path.read_text(encoding="utf-8")) if path.exists() else None
@@ -147,6 +177,12 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
     roster = _roster(run_dir)
     return {
         "run_id": state.run_id,
+        "input_id": state.input_id,
+        "source": state.idea_source,
+        "created": state.created,
+        "prompt": state.idea,
+        "team_notes": state.team_notes,
+        "attachments": state.attachments,
         "status": state.status,
         "error": state.error,
         # "bootstrap" until the team exists (a failed bootstrap stays there)

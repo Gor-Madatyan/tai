@@ -16,6 +16,7 @@
 | **critic** | Built-in agent that sees every turn and reviews the others' work. It gives a final opinion on the verdict but does not decide it. |
 | **expert** | Any other agent. Tagged into `screen`, `debate` and `plan`, speaks in the creator's order, knows only the chair. |
 | **primary files** | An expert's `sources`: its own area. Every agent still gets every document. |
+| **web interface** | The static page in `web/` that the server serves at `/ui/`: push the environment, start a run, follow it and read its outputs. A client of the HTTP API only. See [web.md](web.md). |
 
 ## Process
 

@@ -8,7 +8,7 @@ Status as of **16.12.2026**, deadline **16.12.2026**. This is the starting point
 
 ## Where we are
 
-**The engine works end to end and passes 72 offline tests (`uv run pytest`). No deliverable exists yet**: the four files per idea in `outputs/<input_id>/` are still to be generated and committed.
+**The engine works end to end and passes 73 offline tests (`uv run pytest`). No deliverable exists yet**: the four files per idea in `outputs/<input_id>/` are still to be generated and committed.
 
 - **Interface.** The environment is pushed once (`PUT /environment`). The manager's prompt, team notes and attachments come with each run (`POST /runs`). There is no team configuration file: the guided `pack.yaml` was removed on 16.12, and its content survives as optional notes in [team_notes/bentonite.md](../team_notes/bentonite.md).
 - **Team.** Every run bootstraps its own team. Code fixes only the size (4–7), the chair and the critic, and the areas of [config/team_guidance.md](../config/team_guidance.md) that must be covered. `ROSTER_CONTRACT` is `2026-12-15.sales-volume`.
@@ -17,10 +17,11 @@ Status as of **16.12.2026**, deadline **16.12.2026**. This is the starting point
 
 ### Commit state
 
-`main` at `b77d909` holds everything up to and including the domain-pack removal. The docs clean-up of 16.12 (below) is not committed yet. The user asks before every commit, so ask before committing.
+`main` holds everything up to and including the domain-pack removal, the docs clean-up and the web interface (the commit after `0e5c825`). The user asks before every commit, so ask before committing.
 
 ## Latest changes (16.12)
 
+- **Web interface.** The server now serves a page at `/ui/` (`/` redirects there) from `web/`: push the environment, start a run, follow it, and read the verdict, plan, brief, log and team. New `GET /runs` lists the runs; `GET /runs/{id}` also returns the run's `prompt`, `team_notes`, `attachments`, `input_id`, `source` and `created`. New env var `TAI_WEB_DIR`. Checked in a browser against the tests' fake provider only, not on a real run. See [web.md](web.md).
 - **Domain packs removed.** `pack.yaml`, `domain_packs/` and their parsing are gone (`PACK_ENTRY`, `parse_pack`, `TeamHints`, pinned phases, pack sources, fixed owners). A `pack.yaml` pushed now is refused (422), and the `--pack` option is gone. The run's bundle is still called `Pack` (`pack_id`, `pack.py`). Not yet run with real models. Details: [history/1512-1612.md](history/1512-1612.md).
 - **Docs clean-up.**
   - The API reference moved from the root README to [api.md](api.md), the CLI to [running.md](running.md), the glossary to [glossary.md](glossary.md), the output files to [outputs.md](outputs.md), the reply checks to [checks.md](checks.md) and the run table to [runs.md](runs.md).

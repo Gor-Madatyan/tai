@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tai: AI Brainstorm Team</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside id="sidebar">
+    <header class="brand">
+      <span class="logo">tai</span>
+      <span class="tagline">AI team that judges product ideas</span>
+    </header>
+
+    <a id="env-card" class="env-card" href="#/environment">
+      <div class="label">Environment</div>
+      <div id="env-summary" class="muted">loading…</div>
+    </a>
+
+    <a class="button primary block" href="#/new">+ New run</a>
+
+    <div class="runs-head">
+      <span class="label">Runs</span>
+      <button id="refresh-runs" class="link" title="Refresh">↻</button>
+    </div>
+    <ul id="runs" class="runs"></ul>
+
+    <footer class="side-foot"><a href="/docs" target="_blank">API docs ↗</a></footer>
+  </aside>
+
+  <main id="main"></main>
+
+  <!-- Views, cloned into <main> by app.js -->
+
+  <template id="tpl-empty">
+    <section class="view empty">
+      <h1>Pick a run, or start one</h1>
+      <p class="muted">Push the environment (the reference documents) once, then start a run with the manager's prompt.
+        Each run bootstraps its own team, debates the idea and writes a verdict, a plan, a brief and the log.</p>
+    </section>
+  </template>
+
+  <template id="tpl-environment">
+    <section class="view">
+      <h1>Environment</h1>
+      <p class="muted">The company's reference documents every run is judged against. The server keeps one in memory;
+        a new push replaces it and runs already started keep theirs. It is lost on restart, so push it again.</p>
+
+      <div class="panel" id="env-current"></div>
+
+      <h2>Push a new environment</h2>
+      <div class="warn">Never include the inputs to be judged (product profiles, sample ideas, or anything that says what a good
+        answer is): every agent would read them as reference data. Untick them below.</div>
+
+      <form id="env-form" class="form">
+        <label>Name <input name="name" required placeholder="bentonite"></label>
+        <div class="row">
+          <label class="file-btn">Add a folder…<input type="file" name="folder" webkitdirectory multiple hidden></label>
+          <label class="file-btn">Add files…<input type="file" name="files" multiple accept=".md,.csv,.txt" hidden></label>
+          <label class="inline">Path prefix <input name="prefix" placeholder="data/" size="10"></label>
+          <button type="button" class="link" id="env-clear">Clear list</button>
+        </div>
+        <p class="muted small">Only .md, .csv and .txt files are kept; hidden files are skipped. Paths are sent as shown.</p>
+        <table class="files"><thead><tr><th></th><th>Path</th><th class="num">Size</th></tr></thead><tbody id="env-files"></tbody></table>
+        <div class="row end">
+          <span id="env-count" class="muted"></span>
+          <button class="primary" type="submit">Push environment</button>
+        </div>
+        <div class="result" id="env-result"></div>
+      </form>
+    </section>
+  </template>
+
+  <template id="tpl-new">
+    <section class="view">
+      <h1>New run</h1>
+      <p class="muted">A run calls paid or rate-limited models through OpenRouter and takes several minutes.</p>
+      <form id="run-form" class="form">
+        <label><span>Prompt <span class="muted">(required: the idea in prose, any language)</span></span>
+          <textarea name="prompt" rows="12" required placeholder="Can we make clumping cat litter from our clay and sell it in Armenia and Georgia? …"></textarea>
+        </label>
+        <div class="row"><label class="file-btn small">Load prompt from file…<input type="file" data-into="prompt" accept=".md,.txt" hidden></label></div>
+
+        <label><span>Team notes <span class="muted">(optional: experts wanted, areas to stress, roles to leave out)</span></span>
+          <textarea name="team_notes" rows="5" placeholder="I want someone who knows pet-retail channels in the Caucasus."></textarea>
+        </label>
+        <div class="row"><label class="file-btn small">Load team notes from file…<input type="file" data-into="team_notes" accept=".md,.txt" hidden></label></div>
+
+        <div class="label-like">Attachments <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">(optional .md, .csv, .txt; agents see them as attachments/&lt;name&gt;)</span></div>
+        <div class="row"><label class="file-btn small">Add attachments…<input type="file" name="attachments" multiple accept=".md,.csv,.txt" hidden></label></div>
+        <ul id="attachments" class="chips"></ul>
+
+        <div class="grid2">
+          <label>Source <input name="source" placeholder="api"></label>
+          <label>Input id <input name="input_id" placeholder="derived from source"></label>
+        </div>
+        <div class="row end"><button class="primary" type="submit">Start run</button></div>
+        <div class="result" id="run-result"></div>
+      </form>
+    </section>
+  </template>
+
+  <template id="tpl-run">
+    <section class="view">
+      <div class="run-head">
+        <div>
+          <h1 id="run-title"></h1>
+          <div id="run-meta" class="muted small"></div>
+        </div>
+        <div id="run-badges" class="badges"></div>
+      </div>
+      <div id="run-progress" class="progress"></div>
+      <nav class="tabs" id="tabs"></nav>
+      <div id="tab-body"></div>
+    </section>
+  </template>
+
+  <script src="app.js"></script>
+</body>
+</html>

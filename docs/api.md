@@ -1,6 +1,6 @@
 # HTTP API
 
-Run the server (`uv run uvicorn tai.api.app:app --port 8000`) and open `/docs` for the full OpenAPI schema. Code: [api/](../src/tai/api/).
+Run the server (`uv run uvicorn tai.api.app:app --port 8000`) and open `/docs` for the full OpenAPI schema, or `/` for the web interface ([web.md](web.md)). Code: [api/](../src/tai/api/).
 
 There are two inputs and two endpoints. The **environment** is pushed once and kept. A **run** takes the manager's prompt. People write only text: markdown, and CSV or plain text for data. JSON is only the HTTP envelope. The design: [environment-and-prompt.md](environment-and-prompt.md).
 
@@ -69,10 +69,15 @@ Errors:
 
 The run id is `YYYYmmdd-HHMMSS-<slug of source>`. A background task first bootstraps the team (30–90 s, see [bootstrap.md](bootstrap.md)), writes `roster.json`, then runs the phases ([run-lifecycle.md](run-lifecycle.md)). A run takes several minutes. A failed bootstrap sets `status` to `failed`, with `phase` `bootstrap` and `error` "bootstrap failed: …".
 
+## `GET /runs`
+
+Lists every run in `TAI_RUNS_DIR` and every run in memory, newest first. Each entry has `run_id`, `status`, `phase` (`bootstrap` until the team exists), `verdict`, `input_id`, `source` and `created`. A run directory with no `state.json` and no run in memory was cut short, for example by a restart: its `status` is `interrupted` and the other fields are null. `GET /runs/{run_id}` answers `404` for such a run.
+
 ## `GET /runs/{run_id}`
 
 Returns:
 
+- `input_id`, `source`, `created`, and what the run was given: `prompt`, `team_notes` and the `attachments`' names;
 - `status` (`running`, `done` or `failed`), `error` and `phase` (`bootstrap` until the team exists);
 - `team`: each agent's id, name, model and phases, plus `team_notes_not_followed` and `coverage` (the expert covering each area of the team guidance). Null before bootstrap ends;
 - the turn count, the last turn, the number of questions and the events (skipped turns, unanswered questions);
@@ -87,4 +92,5 @@ Returns:
 - Handlers are `async`, so they run on the event loop and never read a state in the middle of an update.
 - `run_id` is checked against a regex, so there is no path traversal.
 - Runs are written to `TAI_RUNS_DIR` (default `outputs/dev/`; `outputs/` is gitignored), with `roster.json` next to the outputs. See [outputs.md](outputs.md).
+- `/` redirects to the web interface at `/ui/`, which serves the static files in `TAI_WEB_DIR` (default `web/`). Without that folder neither path exists.
 - There is no cancel endpoint and no limit on concurrent runs. The router comes from `TAI_ROUTER_MODEL`.

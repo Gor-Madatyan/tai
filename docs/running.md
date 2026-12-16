@@ -63,6 +63,8 @@ curl -X POST localhost:8000/runs -H 'content-type: application/json' -d '{"promp
 curl localhost:8000/runs/<run_id>
 ```
 
+Open http://localhost:8000/ (it redirects to `/ui/`) for the web interface, which does the same as the commands above in a browser: [web.md](web.md).
+
 `push_environment.py` sends the given files or folders (relative paths, sent as given), or the bentonite environment when none is given. Dotfiles and non-text files in a folder are skipped. API: [api.md](api.md).
 
 ## `scripts/run_turn.py`: one turn by hand
@@ -77,12 +79,12 @@ The script runs one agent for one step, against a new run or an existing run dir
 
 ## Tests
 
-`uv run pytest` runs the offline tests in [tests/test_orchestrator.py](../tests/test_orchestrator.py) (72 at present). They use a scripted fake provider, which fills every schema with minimal values, and a fake decision model, so no API is called. They cover:
+`uv run pytest` runs the offline tests in [tests/test_orchestrator.py](../tests/test_orchestrator.py) (73 at present). They use a scripted fake provider, which fills every schema with minimal values, and a fake decision model, so no API is called. They cover:
 
 - phase order, moderation, questions and routing, skipping, caps;
 - the verdict rule, merges, pools;
 - the roster checks, the wording and source checks;
 - the money chain and the four output files;
-- the environment and its leak check, and `POST /runs` with its bootstrap.
+- the environment and its leak check, `POST /runs` with its bootstrap, `GET /runs`, and the web interface being served.
 
 Per-test scenario functions edit the reply for a given (phase, step, agent). This is the quickest way to see a whole run with no network.

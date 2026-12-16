@@ -1,0 +1,34 @@
+# Web interface
+
+The server serves a small web interface: open http://localhost:8000/ (it redirects to `/ui/`). It is a client of the [HTTP API](api.md) and nothing more. It does what `push_environment.py` and `curl` do, in a browser, and shows a run's outputs in a readable form. It needs no build step and no extra dependency.
+
+Code: [web/](../web/) (`index.html`, `app.js`, `style.css`). The app mounts the folder named by `TAI_WEB_DIR` (default `web`, relative to the working directory) when it exists; [api/app.py](../src/tai/api/app.py).
+
+## Views
+
+| View | Address | What it does |
+|------|---------|--------------|
+| Environment | `#/environment` | Shows the active environment (`GET /environment`). Pushes a new one (`PUT /environment`) from a chosen folder or files: only `.md`, `.csv` and `.txt` are kept, hidden files are skipped, each file can be unticked, and an optional prefix (such as `data/`) goes in front of every path. |
+| New run | `#/new` | The prompt, the team notes (each typed or loaded from a file), attachments, `source` and `input_id`, sent to `POST /runs`. The API's errors, such as the leak check's 422, are shown under the form. |
+| Run | `#/runs/<run_id>` | Status, phase bar and tabs, read from `GET /runs/{run_id}` and polled every 3 s while the run is running. |
+
+The sidebar lists every run (`GET /runs`, refreshed every 10 s) with its status or verdict, and shows whether an environment is loaded.
+
+## A run's tabs
+
+- **Overview**: status, phase, turns, questions, verdict and method, the last turn, the verdict's reasons and the run's events.
+- **Prompt**: the prompt, team notes and attachment names the run was given.
+- **Verdict**: `verdict.json` as cards (reasons with their effect, changes needed, blocking issues, plan blocking issues, minor issues, positions), the remaining fields as a tree, the agents, and the table of every cited number.
+- **Plan**: `plan.json` as a tree.
+- **Brief**: `brief.md` rendered as markdown (headings, lists, tables, bold and italics; the text is escaped first).
+- **Log**: `agent_log.jsonl`, filtered by phase, by agent (as sender or recipient) and by text.
+- **Team**: the agents and their phases, the coverage of the team guidance, the team notes not followed, and each agent's system prompt (`GET /runs/{run_id}/roster`).
+
+A tab is greyed out until its file exists. Every number object is shown as a chip with its value and unit, coloured by kind (fact, inference, assumption, missing). Hovering it shows its id, label, source and its `how`, `why` or `what_would_resolve_it`.
+
+## Limits
+
+- Starting a run from the page calls models through OpenRouter like any other run, so it costs what a run costs.
+- The environment still lives only in the server's memory; after a restart, push it again from the Environment view.
+- There is no cancel button, because the API has no cancel endpoint.
+- The page does not check which files go into the environment. Untick the inputs to be judged (product profiles, sample ideas, `data/README.md`) before pushing.

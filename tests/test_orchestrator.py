@@ -851,6 +851,29 @@ def test_post_runs_bootstraps_and_runs_in_background(tmp_path, monkeypatch):
         assert client.get(f"/runs/{run_id}").json()["verdict_method"] == "screen_fail"  # now from disk
         assert client.get(f"/runs/{run_id}/roster").json()["plan_owners"]["capex"] == "unit_economics"
         assert client.get("/runs/../etc").status_code == 404
+        listed = client.get("/runs").json()
+        assert [r["run_id"] for r in listed] == [run_id] and listed[0]["verdict"] == "not_valid"
+        (tmp_path / "20260101-000000-cut").mkdir()  # no state.json and not in memory: cut short
+        assert client.get("/runs").json()[-1]["status"] == "interrupted"
+        detail = client.get(f"/runs/{run_id}").json()
+        assert detail["prompt"] == prompt and detail["attachments"] == ["quote.csv"] and detail["input_id"] == "IDEA-C"
+
+
+def test_the_web_interface_is_served(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from tai.api.app import create_app
+    from tai.bootstrap.config import BootstrapConfig, ModelCatalog
+
+    web = Path(__file__).parents[1] / "web"
+    monkeypatch.setenv("TAI_WEB_DIR", str(web))
+    config = BootstrapConfig("fake/model", ModelCatalog(text="", model_ids=("fake/model",)))
+    with TestClient(create_app(provider=FakeProvider(screen_fail), bootstrap_config=config)) as client:
+        assert client.get("/", follow_redirects=False).headers["location"] == "/ui/"
+        assert "<title>tai" in client.get("/ui/").text and client.get("/ui/app.js").status_code == 200
+    monkeypatch.setenv("TAI_WEB_DIR", str(tmp_path / "none"))
+    with TestClient(create_app(provider=FakeProvider(screen_fail), bootstrap_config=config)) as client:
+        assert client.get("/").status_code == 404 and client.get("/ui/").status_code == 404
 
 
 def test_a_failed_bootstrap_fails_the_run(tmp_path, monkeypatch):

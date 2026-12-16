@@ -1,7 +1,12 @@
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+import os
+from pathlib import Path
+
 from fastapi import FastAPI
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
 from tai.api import environment, runs
 from tai.bootstrap import BootstrapConfig
@@ -44,6 +49,15 @@ def create_app(
     app.state.live_runs = {}
     app.include_router(environment.router)
     app.include_router(runs.router)
+    # The web interface: the static files in TAI_WEB_DIR (default `web/`), served at /ui/ when the folder exists.
+    web = Path(os.environ.get("TAI_WEB_DIR", "web"))
+    if web.is_dir():
+        app.mount("/ui", StaticFiles(directory=web, html=True), name="ui")
+
+        @app.get("/", include_in_schema=False)
+        def home() -> RedirectResponse:
+            return RedirectResponse("/ui/")
+
     return app
 
 
