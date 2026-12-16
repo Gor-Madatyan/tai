@@ -86,5 +86,5 @@ Returns:
 - A run in flight is registered in `app.state.live_runs`, and its task in `app.state.runs`. `GET` reads a running run from memory. Once `state.json` exists (it is written once, at the end), the run leaves the registry and `GET` reads it from disk, which also works after a restart.
 - Handlers are `async`, so they run on the event loop and never read a state in the middle of an update.
 - `run_id` is checked against a regex, so there is no path traversal.
-- Runs are written to `TAI_RUNS_DIR` (default `outputs/dev/`, gitignored), with `roster.json` next to the outputs. See [outputs.md](outputs.md).
+- Runs are written to `TAI_RUNS_DIR` (default `outputs/dev/`; `outputs/` is gitignored), with `roster.json` next to the outputs. See [outputs.md](outputs.md).
 - There is no cancel endpoint and no limit on concurrent runs. The router comes from `TAI_ROUTER_MODEL`.

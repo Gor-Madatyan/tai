@@ -53,7 +53,7 @@ In order. Every real run needs the user's approval.
 
 1. Get decisions 0 and 1.
 2. **One real run with the team notes**: bootstrap with `--team-notes @team_notes/bentonite.md`. Check that the creator gives the five experts with their phases, sources and plan owners, or reports why not in `team_notes_not_followed`.
-3. **Deliverable runs**: ideas A, B, C and P01–P09 with `--deliver`, on the chosen profile. Commit the four files in each `outputs/<input_id>/`. `trace/` stays gitignored.
+3. **Deliverable runs**: ideas A, B, C and P01–P09 with `--deliver`, on the chosen profile. `outputs/` is gitignored as a whole, so nothing in it is committed; hand the deliverable files over outside git.
 4. **Repeatability**: run one idea twice and list what differs (label, blocking issues, change types). The brief asks the report to explain the difference. Without the pack, only the team notes keep the team the same between runs.
 5. Before delivery, check that `GET /environment` lists no input file and that `data/` is not committed.
 6. If time allows: optimizations 1–3 below.

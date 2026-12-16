@@ -123,7 +123,7 @@ A number object is `{id, label, value, unit, kind, source}` plus, by kind:
 | Run | Four files | `state.json`, `roster.json` |
 |-----|-----------|-----------------------------|
 | dev (server, or CLI without `--deliver`) | `outputs/dev/<run_id>/` | the same directory |
-| deliverable (`scripts/run_idea.py --deliver`) | `outputs/<input_id>/`, e.g. `outputs/P01/` | `outputs/<input_id>/trace/`, gitignored because `state.json` quotes the data |
+| deliverable (`scripts/run_idea.py --deliver`) | `outputs/<input_id>/`, e.g. `outputs/P01/` | `outputs/<input_id>/trace/`; the whole `outputs/` folder is gitignored, and `state.json` quotes the data |
 
 - `state.json` is written once, at the end of the run or when it fails (to `.tmp`, then `os.replace`).
 - `roster.json` is the team bootstrapped for this run, written by the CLI or `POST /runs` when bootstrap ends, before intake.

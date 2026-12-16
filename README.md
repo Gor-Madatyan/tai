@@ -99,5 +99,5 @@ config/       model catalogs per profile, team guidance
 team_notes/   bentonite.md: optional team notes for the bentonite runs
 tests/        offline tests with a fake provider
 docs/         how it works, the handoff, the history
-outputs/      deliverable runs (outputs/<input_id>/); outputs/dev/ is gitignored
+outputs/      run outputs (outputs/<input_id>/, outputs/dev/); the whole folder is gitignored
 ```

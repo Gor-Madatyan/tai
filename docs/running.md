@@ -43,8 +43,8 @@ The script stops if the prompt is inside an environment document. At the end it 
 
 | | Dev run | Deliverable run (`--deliver`) |
 |---|---|---|
-| Where | `outputs/dev/<run_id>/` (gitignored) | `outputs/<input_id>/`, for example `outputs/P01/` or `outputs/IDEA-B/` |
-| Files | the four outputs, `roster.json`, `state.json` | the four outputs; `roster.json` and `state.json` in `trace/` (gitignored) |
+| Where | `outputs/dev/<run_id>/` (`outputs/` is gitignored) | `outputs/<input_id>/`, for example `outputs/P01/` or `outputs/IDEA-B/` |
+| Files | the four outputs, `roster.json`, `state.json` | the four outputs; `roster.json` and `state.json` in `trace/` (all of `outputs/` is gitignored) |
 | Committed | never | the four files; `trace/` never, because `state.json` quotes the confidential data |
 
 A deliverable run first deletes the four files of any earlier run in its directory. Never hand-edit anything in `outputs/`: fix the system and run again. File details: [outputs.md](outputs.md).
