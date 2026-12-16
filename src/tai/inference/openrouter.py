@@ -211,7 +211,12 @@ class OpenRouterChatModel(ChatModel):
         except (KeyError, IndexError, TypeError) as e:
             raise InferenceResponseError(f"unexpected response shape: {data}") from e
         if content is None:
-            raise InferenceResponseError(f"empty completion (finish_reason={choice.get('finish_reason')})")
+            # A reasoning model can spend the whole max_tokens thinking and return no text. That is
+            # a cut-off, not a broken reply: return it as one (with its usage) so the caller can
+            # retry with a bigger budget instead of the same one.
+            if choice.get("finish_reason") != "length":
+                raise InferenceResponseError(f"empty completion (finish_reason={choice.get('finish_reason')})")
+            content = ""
 
         usage = None
         if u := data.get("usage"):

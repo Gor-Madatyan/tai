@@ -532,7 +532,7 @@ async def create_roster(
         )
         try:
             resp = await model.complete(request)
-        except InferenceResponseError as e:  # e.g. empty completion after hitting the token limit
+        except InferenceResponseError as e:  # e.g. an empty completion that was not cut off
             errors = [f"no usable completion: {e}"]
             log.warning("roster attempt %d/%d failed: %s", attempt, MAX_ATTEMPTS, e)
             continue  # nothing to show the creator; retry the same conversation with a new seed

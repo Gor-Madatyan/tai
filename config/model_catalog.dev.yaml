@@ -1,7 +1,7 @@
 # model_catalog (dev profile): cheap models for daily development, prompt wiring and tool-call behaviour.
 # Select with AGENT_MODEL_PROFILE=dev. Same shape as model_catalog.yaml; the creator reads this file word for word.
-# Assign every role to the baseline model, except the Critic: it gets the free Meta model so the
-# "Critic is a different family" code path stays exercised. Do not use any other model.
+# Assign the chair and the critic to the Meta model and every other role to the baseline model,
+# so the critic stays a different family from the experts it reviews. Do not use any other model.
 
 models:
   deepseek/deepseek-v4.1-flash-1017:
@@ -11,25 +11,26 @@ models:
     context_tokens: 1048576
     tools: yes
     strict_json_schema: yes
-    good_at: [everything in dev: calculation, extraction, triage, writing, moderation, crew picking]
+    good_at: [everything in dev: calculation, extraction, triage, writing, crew picking]
 
-  meta/muse-ember-1.1:free:
+  meta/muse-ember-1.1:
     family: meta
-    tier: free
-    price_usd_per_mtok: {input: 0, output: 0}
+    tier: cheap
+    price_usd_per_mtok: {input: 0.07, output: 0.35}
     context_tokens: 1048576
     tools: yes
     strict_json_schema: yes
-    good_at: [independent review as the Critic in dev]
+    good_at: [moderation as the chair and independent review as the critic in dev]
 
 rules:
-  - dev_profile: every agent uses deepseek/deepseek-v4.1-flash-1017, except the Critic, which uses meta/muse-ember-1.1:free
-  - critic_family_must_differ: Critic's family must not match any agent whose work it reviews
+  - dev_profile: the chair and the critic use meta/muse-ember-1.1; every other agent uses deepseek/deepseek-v4.1-flash-1017
+  - critic_family_must_differ: Critic's family must not match any expert whose work it reviews
 
 default_mapping:
   all_roles: deepseek/deepseek-v4.1-flash-1017
-  Critic: meta/muse-ember-1.1:free
+  chair: meta/muse-ember-1.1
+  critic: meta/muse-ember-1.1
   crew_picker: deepseek/deepseek-v4.1-flash-1017
 
 fallback_chain:
-  default: [deepseek/deepseek-v4.1-flash-1017, meta/muse-ember-1.1:free]
+  default: [deepseek/deepseek-v4.1-flash-1017, meta/muse-ember-1.1]

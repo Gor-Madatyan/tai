@@ -4,8 +4,8 @@
 # - Code reads the ids under `models:` (the allowlist) and `max_agents_per_model` (hard caps).
 # - The agent creator reads the whole file word for word. Everything else here is guidance for it.
 #
-# Prices and context sizes: OpenRouter /models, checked 2026-12-04. Prices change; re-check before relying on them.
-# Cost order (cheap -> expensive): deepseek < ember = haiku < qwen4-max < hydrogen < sol
+# Prices and context sizes: OpenRouter /models, checked 2026-12-04 (nemotron: 2026-12-16). Prices change; re-check before relying on them.
+# Cost order (cheap -> expensive): deepseek < nemotron ~ haiku < qwen4-max < hydrogen < sol
 
 models:
   deepseek/deepseek-v4.1-flash-1017:
@@ -27,11 +27,11 @@ models:
     example_roles: [Intake, Finance, crew picker]
     avoid_for: [final arbitration of blocking issues, subtle domain judgment]
 
-  meta/muse-ember:
-    family: meta
+  nvidia/nemotron-3.5-super-vl:
+    family: nvidia
     tier: cheap
-    price_usd_per_mtok: {input: 0.10, output: 0.50}
-    relative_cost: ~5x input, ~2.5x output vs deepseek
+    price_usd_per_mtok: {input: 0.15, output: 0.47}
+    relative_cost: ~7.5x input, ~2.4x output vs deepseek
     context_tokens: 1048576
     tools: yes
     strict_json_schema: yes
@@ -122,7 +122,7 @@ models:
 work_types:
   calculation_and_data_tabulation: deepseek/deepseek-v4.1-flash-1017
   triage_intake_classification: deepseek/deepseek-v4.1-flash-1017
-  document_extraction_and_spec_matching: meta/muse-ember
+  document_extraction_and_spec_matching: nvidia/nemotron-3.5-super-vl
   writing_summaries_reports_moderation: anthropic/claude-haiku-5.5
   applied_domain_reasoning_beyond_documents: qwen/qwen4-max
   independent_critique_and_cross_checking: google/gemini-4-hydrogen
@@ -159,12 +159,12 @@ default_mapping:
   Critic: google/gemini-4-hydrogen
   Moderator: anthropic/claude-haiku-5.5
   Process Engineer: qwen/qwen4-max
-  Equipment Planner: meta/muse-ember
-  Packaging & Claims: meta/muse-ember
+  Equipment Planner: nvidia/nemotron-3.5-super-vl
+  Packaging & Claims: nvidia/nemotron-3.5-super-vl
   Finance: deepseek/deepseek-v4.1-flash-1017
   Brief Writer: anthropic/claude-haiku-5.5
   crew_picker: deepseek/deepseek-v4.1-flash-1017
 
 fallback_chain:   # on error/timeout/schema failure, in order
-  default: [deepseek/deepseek-v4.1-flash-1017, meta/muse-ember]
+  default: [deepseek/deepseek-v4.1-flash-1017, nvidia/nemotron-3.5-super-vl]
   strong_roles: [openai/gpt-6.2-sol, google/gemini-4-hydrogen]

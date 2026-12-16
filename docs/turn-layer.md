@@ -21,6 +21,7 @@ run_turn(agent, phase, step, ask=, rules=, extra=, question=)
                                  timeout=180 s))
        ├─ InferenceError (not auth, or no reply within the deadline) → record error, next attempt
        ├─ finish_reason == "length"    → budget = min(2×budget, 32000), next attempt on base
+       │     (also with no text: the model spent the whole budget reasoning)
        ├─ not valid JSON (a broken completion) → next attempt on base
        ├─ _check: pydantic? state.normalize_message, then state.check_message(rules)?
        │     problems → base + [assistant: bad reply, user: "fix these"], next attempt
@@ -123,7 +124,7 @@ The turn layer still retries; the plan to remove retries is archived in [history
 | `InferenceAuthError` | Raised at once; it ends the run |
 | Other `InferenceError` (after the provider's own 3 HTTP retries), including an error in a 200 body | Same messages, same budget |
 | No reply within the deadline (`REQUEST_TIMEOUT`, 180 s; `TAI_TURN_TIMEOUT` overrides it) | Same messages, same budget |
-| Cut off (`finish_reason == "length"`) | Base messages, budget doubled (capped at 32 000) |
+| Cut off (`finish_reason == "length"`), also with no text at all (the whole budget went on reasoning; the provider returns it as an empty cut-off reply, not an error) | Base messages, budget doubled (capped at 32 000) |
 | Not valid JSON (a broken completion) | Base messages, same budget |
 | Schema or state problems | A **temporary copy**: base + `[assistant: bad reply, user: "rejected, fix: ..."]`. Only the latest rejection is kept; the pool is not touched |
 | Only wording or `soft:` problems, on the last attempt | Accepted; the problems are kept in `TurnRecord.warnings` (`scripts/run_idea.py` reports the count), so a wording slip cannot fail a chair turn and the run |

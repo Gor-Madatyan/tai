@@ -68,6 +68,9 @@ def minimal(schema: dict[str, Any]) -> Any:
     raise AssertionError(f"unhandled schema {schema}")
 
 
+CUT_OFF = object()  # scenario return value: a reply cut off at max_tokens with no text
+
+
 @dataclass
 class Call:
     phase: str
@@ -111,6 +114,8 @@ class FakeModel(ChatModel):
         reply = minimal(request.json_schema.schema)
         common(phase, step, agent, turn, reply)
         out = self.scenario(phase, step, agent, turn if not retry else turn + "\n#RETRY", reply)
+        if out is CUT_OFF:  # the model spent the whole budget reasoning and wrote no text
+            return ChatResponse(content="", model="fake/model", finish_reason="length", usage=Usage(10, 10, 0.0))
         content = out if isinstance(out, str) else json.dumps(reply)
         return ChatResponse(content=content, model="fake/model", finish_reason="stop", usage=Usage(10, 10, 0.0, cached_tokens=4))
 
@@ -1031,6 +1036,24 @@ def test_an_issue_belongs_to_one_reason_and_a_ruling_reason_rests_on_a_fact():
     # The team's word for the documents stays out of public texts; packaging is not caught.
     assert id_problems("No lab data in the pack.", "x") and id_problems("Nothing in this data pack.", "x")
     assert id_problems("A 1 kg pack of powder.", "x") == []
+
+
+def test_reply_cut_off_with_no_text_is_retried_with_a_bigger_budget(tmp_path):
+    """Run 20261216-132900: a reasoning model spent its whole budget thinking three times in a row,
+    because the retry kept the same budget. Each retry doubles it."""
+    cut = {"n": 0}
+
+    def scenario(phase, step, agent, user, r):
+        if step == "normalize" and cut["n"] < 2:
+            cut["n"] += 1
+            return CUT_OFF
+        return None
+
+    state, provider = run(scenario, tmp_path)
+    intake = [c for c in provider.rec.calls if c.step == "normalize"]
+    assert [c.max_tokens for c in intake] == [4000, 8000, 16000]
+    [t1] = [t for t in state.turns if t.n == 1]
+    assert t1.status == "ok" and "no answer text" in t1.errors[0]
 
 
 def test_critic_schema_names_only_experts_and_the_critic():

@@ -4,8 +4,9 @@
     -> parse, validate (schema, then against the run state and the turn's rules)
     -> apply to the state -> append (turn input, applied reply) to the agent's pool
 
-A reply that is cut off (`finish_reason == "length"`) is retried fresh with double the token
-budget (up to the roster ceiling). An empty reply, a reply that is not valid JSON (a broken
+A reply that is cut off (`finish_reason == "length"`), including one with no text because the
+model spent the whole budget reasoning, is retried fresh with double the token budget (up to the
+roster ceiling). An empty reply, a reply that is not valid JSON (a broken
 completion: the schema is enforced, so a model that understood the task returns JSON) and a call
 that gets no reply within REQUEST_TIMEOUT are retried fresh. A reply that fails a check is sent
 back with the problems. Before the checks, `state.normalize_message` fixes slips whose intent is
@@ -174,7 +175,8 @@ async def run_turn(
             )
         record.answered_by = resp.model
         if resp.finish_reason == "length":
-            record.errors.append(f"attempt {attempt}: cut off at max_tokens={budget}")
+            empty = " with no answer text (all spent on reasoning)" if not resp.content.strip() else ""
+            record.errors.append(f"attempt {attempt}: cut off at max_tokens={budget}{empty}")
             log.warning("t%03d %s attempt %d cut off at max_tokens=%d", record.n, agent_id, attempt, budget)
             budget = min(budget * 2, MAX_MAX_TOKENS)  # the agent's budget was too small for this turn
             messages = base

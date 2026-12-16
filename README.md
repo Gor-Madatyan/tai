@@ -44,7 +44,7 @@ The bentonite data pack lives in `data/`. It is confidential and gitignored, so 
 |---------|---------|
 | `OPENROUTER_API_KEY` | OpenRouter key. |
 | `AGENT_CREATOR_MODEL` | Model that designs the team at the start of every run. Required. |
-| `AGENT_MODEL_PROFILE` | `prod` (default): `config/model_catalog.yaml`. `dev`: `config/model_catalog.dev.yaml` (deepseek, with the free Meta model as critic). `smoke`: `config/model_catalog.smoke.yaml` (the free Meta model only, for plumbing tests). |
+| `AGENT_MODEL_PROFILE` | `prod` (default): `config/model_catalog.yaml`. `dev`: `config/model_catalog.dev.yaml` (deepseek, with the paid `meta/muse-ember-1.1` as chair and critic). `smoke`: `config/model_catalog.smoke.yaml` (the free NVIDIA model `nvidia/nemotron-3.5-super-vl:free`, with the paid `meta/muse-ember-1.1` as chair and critic, for plumbing tests). |
 | `AGENT_MODEL_CATALOG` | Explicit path to a model catalog. Takes precedence over `AGENT_MODEL_PROFILE`. |
 | `AGENT_TEAM_GUIDANCE` | Path to the team guidance (default `config/team_guidance.md`). |
 | `OPENROUTER_TIMEOUT` | Read timeout in seconds for one HTTP response (default 600; `none` waits indefinitely). Bootstrap relies on it. |

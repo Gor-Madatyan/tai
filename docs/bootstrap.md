@@ -58,8 +58,8 @@ Everything else (per-model notes, `work_types`, `escalation_to_strongest`, `rule
 | Profile | File | Content |
 |---------|------|---------|
 | prod | [model_catalog.yaml](../config/model_catalog.yaml) | 6 models from deepseek (cheapest) to gpt-6.2-sol (strongest, capped at 2 agents) and gemini-4-hydrogen as the critic |
-| dev | [model_catalog.dev.yaml](../config/model_catalog.dev.yaml) | deepseek for everyone, with the free Meta model as the critic |
-| smoke | [model_catalog.smoke.yaml](../config/model_catalog.smoke.yaml) | the free Meta model for everyone |
+| dev | [model_catalog.dev.yaml](../config/model_catalog.dev.yaml) | deepseek for the experts, with the paid `meta/muse-ember-1.1` as the chair and the critic |
+| smoke | [model_catalog.smoke.yaml](../config/model_catalog.smoke.yaml) | the free NVIDIA model `nvidia/nemotron-3.5-super-vl:free` for the experts, with the paid `meta/muse-ember-1.1` as the chair and the critic |
 
 ## 2b. The team guidance
 
@@ -120,8 +120,8 @@ The retry policy (up to 3 attempts, `MAX_ATTEMPTS`):
 
 | Outcome | What happens |
 |---------|--------------|
-| `InferenceResponseError` (for example an empty completion) | retry the same conversation with seed + 1 |
-| `finish_reason == "length"` | retry fresh with seed + 1 (truncated JSON is useless as feedback) |
+| `InferenceResponseError` (for example an empty completion that was not cut off) | retry the same conversation with seed + 1 |
+| `finish_reason == "length"`, with or without text | retry fresh with seed + 1 (truncated JSON is useless as feedback) |
 | invalid JSON, or validation errors | append the reply and a "fix these problems" message, then retry |
 | still failing after 3 attempts | `RosterCreationError`. The run fails with "bootstrap failed: …" (`GET /runs/{id}`: `phase` `bootstrap`) |
 

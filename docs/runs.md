@@ -2,7 +2,7 @@
 
 All runs are dev runs under `outputs/dev/` (`outputs/` is gitignored). Each directory holds the four outputs (no `plan.json` after a screen fail), `roster.json` and `state.json`. **No deliverable run exists yet.**
 
-Every run used the free **smoke** profile: agents on `meta/muse-ember-1.1:free`, with `deepseek/deepseek-v4.1-flash-1017` as the creator. The paid dev and prod profiles have not been run with the current code. Results from before the environment split (13.12 evening) are a baseline only, because every agent could see the sample answer key.
+Every run used the free **smoke** profile: agents on `meta/muse-ember-1.1:free` (since 16.12 the free Meta model is gone: see the [handoff](handoff.md) for the current models; no run has used them yet), with `deepseek/deepseek-v4.1-flash-1017` as the creator. The paid dev and prod profiles have not been run with the current code. Results from before the environment split (13.12 evening) are a baseline only, because every agent could see the sample answer key.
 
 The analysis of each run, and the fixes it led to, are in [history/](history/README.md). Bench folders are named by date and letter (`bench-1512c` is the third bench of 15.12).
 
