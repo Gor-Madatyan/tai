@@ -21,7 +21,8 @@ run_turn(agent, phase, step, ask=, rules=, extra=, question=)
                                  timeout=180 s))
        ├─ InferenceError (not auth, or no reply within the deadline) → record error, next attempt
        ├─ finish_reason == "length"    → budget = min(2×budget, 32000), next attempt on base
-       │     (also with no text: the model spent the whole budget reasoning)
+       │     with no text (the whole budget went on reasoning): also one effort level lower
+       │     (at low: reasoning capped at budget/2) and a note in the turn message
        ├─ not valid JSON (a broken completion) → next attempt on base
        ├─ _check: pydantic? state.normalize_message, then state.check_message(rules)?
        │     problems → base + [assistant: bad reply, user: "fix these"], next attempt
@@ -124,12 +125,15 @@ The turn layer still retries; the plan to remove retries is archived in [history
 | `InferenceAuthError` | Raised at once; it ends the run |
 | Other `InferenceError` (after the provider's own 3 HTTP retries), including an error in a 200 body | Same messages, same budget |
 | No reply within the deadline (`REQUEST_TIMEOUT`, 180 s; `TAI_TURN_TIMEOUT` overrides it) | Same messages, same budget |
-| Cut off (`finish_reason == "length"`), also with no text at all (the whole budget went on reasoning; the provider returns it as an empty cut-off reply, not an error) | Base messages, budget doubled (capped at 32 000) |
+| Cut off (`finish_reason == "length"`) with some text | Base messages, budget doubled (capped at 32 000) |
+| Cut off with no text at all (the whole budget went on reasoning; the provider returns it as an empty cut-off reply, not an error) | Budget doubled, and the model reasons less: one effort level lower (high → medium → low), or, already at low, `reasoning.max_tokens` set to half the new budget (sent instead of the effort). The turn message gets a note that the last attempt ran out before answering. The end of the reasoning text (8K characters) is kept in `TurnRecord.cut_off_reasoning` |
 | Not valid JSON (a broken completion) | Base messages, same budget |
 | Schema or state problems | A **temporary copy**: base + `[assistant: bad reply, user: "rejected, fix: ..."]`. Only the latest rejection is kept; the pool is not touched |
 | Only wording or `soft:` problems, on the last attempt | Accepted; the problems are kept in `TurnRecord.warnings` (`scripts/run_idea.py` reports the count), so a wording slip cannot fail a chair turn and the run |
 
-After 3 attempts the turn is recorded as `failed` and `TurnFailed` is raised. Usage, including cached and cache-write tokens, is summed over attempts in `TurnRecord.usage`. Rejected raw replies are kept, truncated to 20K characters, in `TurnRecord.rejected` for audit; they never enter a pool.
+After 3 attempts the turn is recorded as `failed` and `TurnFailed` is raised. Usage, including cached and cache-write tokens, is summed over attempts in `TurnRecord.usage`. Rejected raw replies are kept, truncated to 20K characters, in `TurnRecord.rejected` for audit; they never enter a pool. Each error line of a cut-off names the budget and the effort or reasoning cap it ran with.
+
+A bigger budget alone does not cure a no-text cut-off: in run `20261216-155108-p02-hair-scalp-clay-md` (dev), `market_pricing` reasoned through 8K, 16K and 32K tokens at medium effort and never answered. That is why the retry lowers the effort.
 
 ## Applying a reply
 
@@ -164,15 +168,17 @@ Every request carries `session_id = "<run_id>:<agent>"`, so OpenRouter keeps the
 
 ## State on disk
 
+`turns.jsonl` (beside `state.json`) gets one line per finished turn, ok or failed, as the run goes (`RunState.journal_to`, `add_turn`). It is the same `TurnRecord` as in `state.json`, so a failed turn can be read while the run is still going or after it was cut short.
+
 `state.json` holds the whole `RunState`, written once, when the run ends or fails:
 
 - the prompt (`idea`), where it came from (`idea_source`), its `input_id`, the manager's team notes, the attachment names and the brief;
 - the ledger (with `replaces` and `replaced_by`) and the issues with their history;
 - per expert, how far into the ledger it was shown (`numbers_seen`), the other areas' issues it was shown (`issues_shown`) and the issue statuses it last saw (`issue_seen`);
 - the questions, with their routing log;
-- the turns, each with its processed message, errors, rejected replies, the slips code fixed (`adjusted`), the problems accepted on a last attempt (`warnings`) and usage;
+- the turns, each with its processed message, errors, rejected replies, the end of the reasoning of each no-text cut-off (`cut_off_reasoning`), the slips code fixed (`adjusted`), the problems accepted on a last attempt (`warnings`) and usage;
 - the pools (without the system prompt and the first message), the inboxes and the skipped experts;
 - the turn counts, status, error and events;
 - the screen fails, the critic's final opinion, the final question, the debate passes, the verdict and the list of output files.
 
-`state.json` quotes the idea and the data in every pool, so it is **confidential** like `data/`. A deliverable run writes it to `outputs/<input_id>/trace/`, which `.gitignore` excludes (see [outputs.md](outputs.md)). States written before the label rename (`conditional`) no longer load.
+`state.json` and `turns.jsonl` quote the idea and the data, so they are **confidential** like `data/`. A deliverable run writes it to `outputs/<input_id>/trace/`, which `.gitignore` excludes (see [outputs.md](outputs.md)). States written before the label rename (`conditional`) no longer load.

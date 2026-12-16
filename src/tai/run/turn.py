@@ -4,9 +4,12 @@
     -> parse, validate (schema, then against the run state and the turn's rules)
     -> apply to the state -> append (turn input, applied reply) to the agent's pool
 
-A reply that is cut off (`finish_reason == "length"`), including one with no text because the
-model spent the whole budget reasoning, is retried fresh with double the token budget (up to the
-roster ceiling). An empty reply, a reply that is not valid JSON (a broken
+A reply that is cut off (`finish_reason == "length"`) is retried fresh with double the token
+budget (up to the roster ceiling). One with no text, because the model spent the whole budget
+reasoning, is most often a model that reasons in circles, which more budget alone does not cure:
+its retry also reasons one effort level lower (high, medium, low), or, already at low, with
+reasoning capped at half the budget, and its turn message says that the last attempt ran out
+before answering. The end of the reasoning text is kept in `TurnRecord.cut_off_reasoning`. An empty reply, a reply that is not valid JSON (a broken
 completion: the schema is enforced, so a model that understood the task returns JSON) and a call
 that gets no reply within REQUEST_TIMEOUT are retried fresh. A reply that fails a check is sent
 back with the problems. Before the checks, `state.normalize_message` fixes slips whose intent is
@@ -61,6 +64,14 @@ log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
 TEMPERATURE = 0.3
 REJECTED_KEEP_CHARS = 20_000
+REASONING_KEEP_CHARS = 8_000  # the end of a cut-off attempt's reasoning, where a loop shows
+LOWER_EFFORT = {"high": "medium", "medium": "low"}
+CUT_OFF_NOTE = (
+    "Your last attempt on this turn spent its whole output budget reasoning and gave no answer. "
+    "Reason briefly, then answer: settle what the documents settle, add a figure you cannot work "
+    "out in a few steps as `missing` (or a labelled `assumption`), and keep to the points that "
+    "matter most."
+)
 # Wall-clock limit per model call, in seconds (TAI_TURN_TIMEOUT overrides it). The longest healthy
 # turn so far took 35 s; a call that has not answered after 3 minutes is stuck upstream.
 REQUEST_TIMEOUT = 180.0
@@ -140,6 +151,7 @@ async def run_turn(
     chat = provider.chat_model(agent.model)
     # The floor applies here too, so rosters saved before a floor was raised still get it.
     budget = max(agent.max_tokens, MAX_TOKENS_FLOOR_BY_EFFORT[agent.reasoning_effort])
+    effort, reasoning_cap = agent.reasoning_effort, None
     timeout = request_timeout()
     for attempt in range(1, MAX_ATTEMPTS + 1):
         record.attempts = attempt
@@ -147,7 +159,8 @@ async def run_turn(
             messages=messages,
             temperature=TEMPERATURE,
             max_tokens=budget,
-            reasoning_effort=agent.reasoning_effort,
+            reasoning_effort=effort,
+            reasoning_max_tokens=reasoning_cap,
             json_schema=schema,
             session_id=f"{state.run_id}:{agent_id}",
             prompt_cache=True,
@@ -175,11 +188,23 @@ async def run_turn(
             )
         record.answered_by = resp.model
         if resp.finish_reason == "length":
-            empty = " with no answer text (all spent on reasoning)" if not resp.content.strip() else ""
-            record.errors.append(f"attempt {attempt}: cut off at max_tokens={budget}{empty}")
-            log.warning("t%03d %s attempt %d cut off at max_tokens=%d", record.n, agent_id, attempt, budget)
+            how = f"reasoning capped at {reasoning_cap}" if reasoning_cap else f"effort {effort}"
+            empty = not resp.content.strip()
+            note = " with no answer text (all spent on reasoning)" if empty else ""
+            record.errors.append(f"attempt {attempt}: cut off at max_tokens={budget} ({how}){note}")
+            log.warning("t%03d %s attempt %d cut off at max_tokens=%d (%s)%s", record.n, agent_id, attempt, budget, how, note)
             budget = min(budget * 2, MAX_MAX_TOKENS)  # the agent's budget was too small for this turn
             messages = base
+            if empty:
+                if resp.reasoning:
+                    record.cut_off_reasoning.append(resp.reasoning[-REASONING_KEEP_CHARS:])
+                # More budget alone does not stop a model that reasons in circles: lower the effort,
+                # or at low, cap the reasoning so half the budget is left for the answer.
+                if effort in LOWER_EFFORT:
+                    effort = LOWER_EFFORT[effort]
+                else:
+                    reasoning_cap = budget // 2
+                messages = base[:-1] + [Message.user(text + "\n\n## Note\n" + CUT_OFF_NOTE)]
             continue
         try:
             data = json.loads(resp.content)
@@ -220,7 +245,7 @@ async def run_turn(
         ]
 
     record.finished = now()
-    state.turns.append(record)
+    state.add_turn(record)
     if record.status != "ok":
         raise TurnFailed(record)
     return record

@@ -168,16 +168,16 @@ scope alone; for an expert, do this WITHOUT naming other agents or saying that o
 exist (say "outside your area", not "the market analyst covers this"),
 - name the agent's primary files (its `sources`), and the domain facts, constraints and data \
 it should rely on; it gets every document, but should use the others only as background,
+- for an expert, give it a method: the three to five checks that decide its area for this \
+idea, each with the figures or rows of its primary files it rests on, and what would settle \
+it where the documents fall short (a test, a quote, a figure from the manager). Name only \
+checks the documents or the prompt support,
 - for an expert, say that it works with the chair only, and asks the chair when it needs \
 something outside its area,
-- require that every number the agent states carries value, unit, kind and source, \
-where kind is one of: fact (from the provided data, with the source cited), inference \
-(derived, with the derivation stated), assumption (stated as such) or missing (needed but not available),
-- forbid inventing facts or suppliers (a fact comes only from the documents or the idea; a \
-figure the data lacks is a labelled assumption with its basis, which may be general industry \
-knowledge stated as such, or missing), and forbid \
-contacting any company or supplier,
 - tell the agent to answer in the structure the orchestrator asks for in each turn message.
+Code gives every agent the shared rules in every turn (labelled numbers with kind and source, \
+no invented facts or suppliers, no contact with any company or supplier), so a system prompt \
+spends its words on the role, the scope and the method, not on those rules.
 Write the prompts in English, concise but complete (roughly 150 to 400 words each).
 """
 for _k, _v in {

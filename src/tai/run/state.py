@@ -10,7 +10,9 @@ opens and updates issues, and fills inboxes. `computed_label` derives the verdic
 list (see VERDICT RULE below).
 
 The state lives in memory during a run. It is saved as `<run_dir>/state.json` once, when the run
-ends or fails, for the audit trail. There is no resume.
+ends or fails, for the audit trail. There is no resume. While the run goes on, every finished turn
+is also appended to `turns.jsonl` beside it (`journal_to`), so a turn that failed can be read
+before the run ends, or after a run that was cut short.
 """
 
 import csv
@@ -23,7 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from tai.orchestrator.phases import (
     CHAIR_ID,
@@ -51,6 +53,7 @@ from tai.run.schema import (
 )
 
 STATE_FILE = "state.json"
+TURNS_FILE = "turns.jsonl"  # one finished turn per line, appended as the run goes
 # Issue statuses that leave an issue standing: not settled by the critic, not ruled infeasible.
 STANDING = ("open", "answered", "data_gap")
 PROMPT_SOURCE = "prompt"  # the source of a fact read from the manager's prompt
@@ -164,6 +167,9 @@ class TurnRecord(BaseModel):
     message: dict[str, Any] | None = None  # the reply after apply_turn (ledger ids, issue ids)
     errors: list[str] = Field(default_factory=list)  # one line per rejected attempt
     rejected: list[str] = Field(default_factory=list)  # the raw rejected replies (truncated), for audit
+    # The end of the reasoning text of each attempt cut off with no answer text, where the model
+    # returns its reasoning: what it was stuck on.
+    cut_off_reasoning: list[str] = Field(default_factory=list)
     adjusted: list[str] = Field(default_factory=list)  # slips code fixed in the accepted reply (normalize_message)
     warnings: list[str] = Field(default_factory=list)  # wording problems accepted on the last attempt (tai.run.lint)
     usage: Usage = Field(default_factory=Usage)
@@ -254,6 +260,7 @@ class RunState(BaseModel):
     # agent -> ids of other areas' issues it was shown, for "issues raised in other areas"
     issues_shown: dict[str, list[str]] = Field(default_factory=dict)
     skipped: dict[str, list[str]] = Field(default_factory=dict)  # phase -> experts the chair skipped
+    _journal: Path | None = PrivateAttr(default=None)  # turns.jsonl, when the orchestrator sets one
 
     # Set by the orchestrator (tai.run.orchestrator).
     status: Literal["running", "done", "failed"] = "running"
@@ -342,6 +349,18 @@ class RunState(BaseModel):
         """Hand out the next turn number (1-based, unique even for concurrent turns)."""
         self.turns_started = max(self.turns_started, len(self.turns)) + 1
         return self.turns_started
+
+    def journal_to(self, path: Path) -> None:
+        """Append every turn finished from now on to `path` (one JSON record per line)."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._journal = path
+
+    def add_turn(self, record: TurnRecord) -> None:
+        """Record a finished turn, ok or failed, and append it to the journal if there is one."""
+        self.turns.append(record)
+        if self._journal is not None:
+            with self._journal.open("a", encoding="utf-8") as f:
+                f.write(record.model_dump_json() + "\n")
 
     def count_turn(self, phase: PhaseId, agent: str) -> None:
         per_phase = self.turn_counts.setdefault(phase, {})

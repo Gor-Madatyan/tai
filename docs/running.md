@@ -44,7 +44,7 @@ The script stops if the prompt is inside an environment document. At the end it 
 | | Dev run | Deliverable run (`--deliver`) |
 |---|---|---|
 | Where | `outputs/dev/<run_id>/` (`outputs/` is gitignored) | `outputs/<input_id>/`, for example `outputs/P01/` or `outputs/IDEA-B/` |
-| Files | the four outputs, `roster.json`, `state.json` | the four outputs; `roster.json` and `state.json` in `trace/` (all of `outputs/` is gitignored) |
+| Files | the four outputs, `roster.json`, `state.json`, `turns.jsonl` | the four outputs; `roster.json`, `state.json` and `turns.jsonl` in `trace/` (all of `outputs/` is gitignored) |
 | Committed | never | the four files; `trace/` never, because `state.json` quotes the confidential data |
 
 A deliverable run first deletes the four files of any earlier run in its directory. Never hand-edit anything in `outputs/`: fix the system and run again. File details: [outputs.md](outputs.md).
@@ -105,13 +105,14 @@ The script runs one agent for one step, against a new run or an existing run dir
 
 ## Tests
 
-`uv run pytest` runs the offline tests in [tests/test_orchestrator.py](../tests/test_orchestrator.py), [tests/test_openrouter.py](../tests/test_openrouter.py), [tests/test_api_rerun.py](../tests/test_api_rerun.py) and [tests/test_api_environment.py](../tests/test_api_environment.py) (81 at present). They use a scripted fake provider, which fills every schema with minimal values, and a fake decision model, so no API is called. They cover:
+`uv run pytest` runs the offline tests in [tests/test_orchestrator.py](../tests/test_orchestrator.py), [tests/test_openrouter.py](../tests/test_openrouter.py), [tests/test_api_rerun.py](../tests/test_api_rerun.py) and [tests/test_api_environment.py](../tests/test_api_environment.py) (84 at present). They use a scripted fake provider, which fills every schema with minimal values, and a fake decision model, so no API is called. They cover:
 
 - phase order, moderation, questions and routing, skipping, caps;
 - the verdict rule, merges, pools;
 - the roster checks, the wording and source checks;
 - the money chain and the four output files;
-- a cut-off reply with no text being retried with a bigger budget;
+- a cut-off reply with no text being retried with a bigger budget, one effort level lower (or with a reasoning cap at low) and a note, with the end of its reasoning kept;
+- every finished turn being appended to `turns.jsonl`;
 - the environment and its leak check, `POST /runs` with its bootstrap, `GET /runs`, resubmitting a run (`POST /runs/{run_id}/rerun`), changing or unloading the environment (`PATCH`/`DELETE /environment`), and the web interface being served.
 
 Per-test scenario functions edit the reply for a given (phase, step, agent). This is the quickest way to see a whole run with no network.

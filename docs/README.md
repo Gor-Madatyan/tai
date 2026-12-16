@@ -14,7 +14,7 @@ The engine is generic. A run has two inputs:
 
 Every run bootstraps its own team from both. Code runs the process as a fixed state machine: the phases, the speaking order, the caps and the checks. Inside a phase the chair (an LLM) moderates, and code checks each of its choices. Code sets the verdict label from the issue list. All LLMs fill in structured messages, which code checks and folds into the run state.
 
-These pages describe `main` as of commit `0e5c825` plus the web interface of 16.12.2026 (with resubmitting a failed run, its clearer sections, removable reference documents and a clear "not finished" state for a run in progress, and a bigger budget after a reply cut off with no text), plus the Docker image, the compose file and the run and stop scripts for it.
+These pages describe `main` as of commit `8f7e0c6` (the web interface of 16.12.2026, the Docker image, the compose file and the run and stop scripts), plus the commit after it (16.12): a no-text cut-off retried at a lower reasoning effort with its reasoning kept, the turn journal `turns.jsonl`, and the creator's rule that each expert's system prompt gives a method instead of restating the shared rules.
 
 ## Reading order
 

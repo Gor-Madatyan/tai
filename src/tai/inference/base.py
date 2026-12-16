@@ -53,6 +53,9 @@ class ChatRequest:
     seed: int | None = None
     json_schema: JsonSchema | None = None
     reasoning_effort: str | None = None  # "low" | "medium" | "high"; ignored by models without reasoning
+    # A cap on reasoning tokens, sent instead of `reasoning_effort` when set, so part of
+    # `max_tokens` is always left for the answer. None: the effort alone sets how much it reasons.
+    reasoning_max_tokens: int | None = None
     # Identifies one conversation (here: one agent's message pool) so the provider can keep it on
     # the same upstream and reuse its prompt cache. None: no session.
     session_id: str | None = None
@@ -79,6 +82,7 @@ class ChatResponse:
     finish_reason: str | None
     usage: Usage | None
     raw: dict[str, Any] = field(repr=False, default_factory=dict)
+    reasoning: str = ""  # the model's reasoning text, where the provider returns it ("" otherwise)
 
 
 @dataclass(frozen=True)

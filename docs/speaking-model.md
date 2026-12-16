@@ -206,7 +206,7 @@ Checks (D13):
 
 ## Persistence
 
-No resume: the run state lives in memory, and `state.json` is written once, at the end of the run or when it fails. A pool is stored without its system prompt and first message (D4): `roster.json` has the system prompt, the documents are identified by `pack_id`, and `Pool.with_brief` records whether the first message included the brief, so code can rebuild it. `GET /runs/{id}` reads a live run from memory and a finished one from `state.json`. The four output files are built by code (see [outputs.md](outputs.md)).
+No resume: the run state lives in memory, and `state.json` is written once, at the end of the run or when it fails; `turns.jsonl` gets each finished turn as the run goes. A pool is stored without its system prompt and first message (D4): `roster.json` has the system prompt, the documents are identified by `pack_id`, and `Pool.with_brief` records whether the first message included the brief, so code can rebuild it. `GET /runs/{id}` reads a live run from memory and a finished one from `state.json`. The four output files are built by code (see [outputs.md](outputs.md)).
 
 ## Defaults
 

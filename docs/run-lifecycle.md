@@ -9,7 +9,7 @@ intake -> screen -+-> debate -> verdict -+-> plan -> end
 
 `run_idea(provider, pack, state, run_dir, router=None, trace_dir=None)` runs each phase's runner and asks `next_phase(phase, screen_failed=..., verdict=...)` for the next one. After the last phase it rechecks the label (`check_label`, see [plan](#plan)) and sets `status` to `done`.
 
-Whether the run ends or fails, it then writes `agent_log.jsonl`, `brief.md` (only when `verdict.json` was written) and `state.json`. `state.json` goes to `trace_dir` (default `run_dir`) and is written **only once**. A `RunFailed` propagates after the state is saved; any other exception sets the state to `failed` with `"<Type>: <message>"`, is saved, and is raised as `RunFailed`. There is no resume.
+Whether the run ends or fails, it then writes `agent_log.jsonl`, `brief.md` (only when `verdict.json` was written) and `state.json`. `state.json` goes to `trace_dir` (default `run_dir`) and is written **only once**; `turns.jsonl` beside it gets every finished turn as the run goes. A `RunFailed` propagates after the state is saved; any other exception sets the state to `failed` with `"<Type>: <message>"`, is saved, and is raised as `RunFailed`. There is no resume.
 
 **One turn at a time.** No two turns run concurrently, with one exception: the debaters' answers to the chair's final question, which open and update no issues. The screen checks run one by one: `screen.parallel` is off, because concurrent replies are checked against a state the other screener may change. Nothing in a run's input can turn it on; only code and the tests can.
 

@@ -90,6 +90,7 @@ prompt ──► RunState(idea) ──► run_idea(provider, pack, state, run_di
                                      │
                 verdict phase ─► computed_label ─► write_verdict ─► verdict.json
                 plan phase    ─► write_plan (the planners' fields) ─► plan.json
+                every turn    ─► turns.jsonl (appended, in trace_dir)
                 end of run    ─► agent_log.jsonl, brief.md, state.json (once, in trace_dir)
 ```
 
@@ -138,6 +139,7 @@ Rosters are not reproducible: the creator runs at temperature 0.2 with a seed, b
 - **Non-streaming `POST /chat/completions`.** The read timeout defaults to 600 s and the connect timeout to 10 s. A request may also carry a hard deadline for the whole call (`ChatRequest.timeout`); run turns set it to 180 s, because OpenRouter can keep a connection open for minutes while an upstream stalls and then return a 504 inside a `200`. Decision models use `POST /api/alpha/decisions` (one `choice` question; the answer carries `probabilities` and `confidence`).
 - **HTTP retries.** Up to 3 retries with exponential backoff (2, 4, 8 s, capped at 30 s) on 408, 429, 5xx and transport errors. A 401 or 403 raises `InferenceAuthError` and is never retried.
 - **Structured output.** A strict JSON schema is sent as `response_format`, together with `provider.require_parameters: true`, so OpenRouter routes only to upstreams that honour the schema.
+- **Reasoning.** `reasoning` carries the effort, or `max_tokens` instead when the request caps the reasoning (`ChatRequest.reasoning_max_tokens`, used on a retry after a no-text cut-off). The reasoning text the model returns is kept in `ChatResponse.reasoning`.
 - **Optional parameters.** `temperature`, `seed` and `reasoning` are dropped for a model whose `supported_parameters` (fetched once from `GET /models`) does not list them. Otherwise `require_parameters` would leave the request with no endpoint at all.
 - **Errors inside a 200.** A response that carries an `error` key, has no choices, or has `content: null` raises `InferenceResponseError`.
 - **Caching.** Every turn sends `session_id = <run_id>:<agent>` so OpenRouter's sticky routing keeps an agent's conversation on one provider; no `provider.order` is set, because that turns sticky routing off. Anthropic models get the top-level `cache_control`.

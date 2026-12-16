@@ -68,6 +68,10 @@ missing data.
 `issue_ids` and numbers in `number_ids` (I2, t003.n1). Texts that reach the outputs (reasons, \
 changes, positions, plan fields) never write an id: their field descriptions say so.
 - Stay in your own area, as your system prompt defines it.
+- Be brief and decisive. Settle what the documents settle and say plainly what they leave open. \
+Do not try one way after another to build a figure the data lacks: add it as `missing` (or a \
+labelled `assumption` with its basis) and move on. Raise the points that matter most, not every \
+point you can find.
 - Never suggest contacting any company or supplier named in the data."""
 
 HOW_EXPERT = """\

@@ -8,19 +8,25 @@ Status as of **16.12.2026**, deadline **16.12.2026**. This is the starting point
 
 ## Where we are
 
-**The engine works end to end and passes 81 offline tests (`uv run pytest`). No deliverable exists yet**: the four files per idea in `outputs/<input_id>/` are still to be generated and committed.
+**The engine works end to end and passes 84 offline tests (`uv run pytest`). No deliverable exists yet**: the four files per idea in `outputs/<input_id>/` are still to be generated and committed.
 
 - **Interface.** The environment is pushed once (`PUT /environment`). The manager's prompt, team notes and attachments come with each run (`POST /runs`). There is no team configuration file: the guided `pack.yaml` was removed on 16.12, and its content survives as optional notes in [team_notes/bentonite.md](../team_notes/bentonite.md).
 - **Team.** Every run bootstraps its own team. Code fixes only the size (4–7), the chair and the critic, and the areas of [config/team_guidance.md](../config/team_guidance.md) that must be covered. `ROSTER_CONTRACT` is `2026-12-15.sales-volume`.
 - **Process.** Agents speak one at a time: intake, screen, debate, verdict, plan. The chair moderates, and code checks each of its choices. **Code sets the verdict label from the issue list.** Code works out the payback from the plan's price, sales volume, cost and CAPEX.
-- **Models.** Every run so far used the free smoke profile, on the Meta model. Since 16.12 smoke uses the free `nvidia/nemotron-3.5-super-vl:free` for the experts and the paid `meta/muse-ember-1.1` for the chair and the critic, so smoke runs are no longer entirely free; dev uses deepseek for the experts and `meta/muse-ember-1.1` for the chair and the critic. Not yet run. The paid dev profile has not been run with the current code.
+- **Models.** Every run so far used the free smoke profile, on the Meta model. Since 16.12 smoke uses the free `nvidia/nemotron-3.5-super-vl:free` for the experts and the paid `meta/muse-ember-1.1` for the chair and the critic, so smoke runs are no longer entirely free; dev uses deepseek for the experts and `meta/muse-ember-1.1` for the chair and the critic. The local web server has since run two ideas on dev (P05, finished `valid_with_changes`; P02, started 15:51, still in the debate when the retry change below was made); neither is recorded in [runs.md](runs.md) yet.
 
 ### Commit state
 
-`main` holds everything up to and including the domain-pack removal, the docs clean-up, the web interface with resubmitting a failed run, and the clearer sections of the web interface. It also holds removable reference documents (`PATCH`/`DELETE /environment` and the editable list) and the context-file list clean-up. The user asks before every commit, so ask before committing.
+`main` holds everything up to and including the domain-pack removal, the docs clean-up, the web interface with resubmitting a failed run, and the clearer sections of the web interface. It also holds removable reference documents (`PATCH`/`DELETE /environment` and the editable list) and the context-file list clean-up, the Docker files and scripts, and the lower-effort cut-off retry with the turn journal and the creator's method rule. The user asks before every commit, so ask before committing.
 
 ## Latest changes (16.12)
 
+- **A no-text cut-off is retried with less reasoning, and turns are journalled.** In dev web run `20261216-155108-p02-hair-scalp-clay-md`, the `market_pricing` opening (`deepseek/deepseek-v4.1-flash-1214`, medium effort) reasoned through 8K, 16K and 32K tokens and never answered, so the doubling from the item below did not help. The reasoning text was not kept, so why it looped is not known, and `state.json` did not exist yet, so nothing on disk showed the failed turn. Changes:
+  - The retry after a no-text cut-off still doubles the budget, but also reasons one effort level lower (high → medium → low), or, already at low, sends `reasoning.max_tokens` at half the new budget instead of the effort. The turn message gets a note that the last attempt ran out before answering. A cut-off with some text only doubles the budget, as before. Each error line names the effort or cap the attempt ran with.
+  - `ChatResponse.reasoning` keeps the reasoning text OpenRouter returns; `TurnRecord.cut_off_reasoning` keeps its last 8K characters for each no-text cut-off.
+  - Every finished turn is appended to `turns.jsonl` beside `state.json` as the run goes (`RunState.journal_to`, `add_turn`). It quotes the data like `state.json`.
+  - Prompts: the creator is told to give each expert a **method** (three to five checks that decide its area, the rows they rest on, what would settle each where the data falls short) and no longer to restate the shared rules, which code gives in every turn; earlier system prompts were mostly those rules. The shared rules get a "be brief and decisive" rule (a figure the data lacks goes in as `missing` or a labelled assumption, and the agent moves on). The debate's `openings` task asks for at most five issues, related problems merged. `ROSTER_CONTRACT` is unchanged: older role prompts are not wrong, only repetitive.
+  - Covered by three new tests (84 in all); not yet checked on a real run. See [turn-layer.md](turn-layer.md#retries), [bootstrap.md](bootstrap.md).
 - **Docker run and stop scripts.** New `scripts/run.sh` / `stop.sh` (sh, bash, zsh on macOS, Linux, WSL, Git Bash), `run.ps1` / `stop.ps1` (PowerShell) and `run.cmd` / `stop.cmd` (cmd). The run script checks Docker and `.env`, creates `outputs/`, builds `tai:latest` only if the image is missing (or with `--build` / `-Build`), then `docker compose up -d`; the stop script runs `docker compose down`. New `.gitattributes` (LF for `.sh`, CRLF for `.cmd`); `.dockerignore` keeps the scripts out of the image. Checked on macOS: `run.sh --build` builds and starts a healthy container that answers on `/ui/`, `run.sh` skips the build when the image exists, `stop.sh` removes the container. The PowerShell and cmd scripts were not run (no Windows or `pwsh` here). See [running.md](running.md#docker).
 - **Docker.** New [Dockerfile](../Dockerfile), [.dockerignore](../.dockerignore) and [compose.yaml](../compose.yaml): `docker compose up -d --build` serves the API and web interface on port 8000. The image holds no `data/`, `.env` or `outputs/`; compose reads `.env`, mounts `data/` read-only and `outputs/` read-write. Checked: the image builds, the container is healthy, `/ui/` answers, `push_environment.py` inside the container pushes the bentonite environment, `GET /runs` answers and `outputs/` is writable. No run was started in the container. See [running.md](running.md#docker).
 
@@ -71,7 +77,8 @@ In order. Every real run needs the user's approval.
 4. **Repeatability**: run one idea twice and list what differs (label, blocking issues, change types). The brief asks the report to explain the difference. Without the pack, only the team notes keep the team the same between runs.
 5. Before delivery, check that `GET /environment` lists no input file and that `data/` is not committed.
 6. If time allows: optimizations 1–3 below.
-7. **Model selection.** The user will revisit how models are chosen per profile. Nemotron replaced the Meta model as a straight swap (16.12); its strengths in the prod catalog are carried over from Ember, not checked.
+7. **Check the cut-off retry and the prompt changes on a real run** (dev): that a no-text cut-off now answers on its retry, what `cut_off_reasoning` shows the model was stuck on, that the creator's system prompts carry a method, and whether openings with at most five issues still catch the blockers.
+8. **Model selection.** The user will revisit how models are chosen per profile. Nemotron replaced the Meta model as a straight swap (16.12); its strengths in the prod catalog are carried over from Ember, not checked.
 
 ## Checks after every run
 
@@ -105,9 +112,10 @@ Ordered by value.
    - skip moderation after a quiet turn (decision 2);
    - measure prompt-cache hits on a paid profile, including whether a step change drops the cache;
    - revisit the caps.
-6. **Cost reporting.** The brief shows `$0.0000` on the free profile. Report an unknown cost as unknown, and count the bootstrap and routing calls.
-7. **Roster hygiene.** Bind a saved roster to the environment hash and the catalog.
-8. **Smaller items.**
+6. **Shorter response schemas.** A debate opening's schema is about 6,600 characters, and its field descriptions repeat rules the shared rules already give (no ids in texts, what a number is). Say each rule once, in the shared rules, and keep the descriptions to what the field holds. Not started; it touches the wording checks' tests.
+7. **Cost reporting.** The brief shows `$0.0000` on the free profile. Report an unknown cost as unknown, and count the bootstrap and routing calls.
+8. **Roster hygiene.** Bind a saved roster to the environment hash and the catalog.
+9. **Smaller items.**
    - `missing_data` in `verdict.json` lists only the missing numbers that reasons cite.
    - `brief.md` has no section for open minor issues.
    - Binary attachments are not supported.
@@ -123,6 +131,7 @@ Ordered by value.
 - **Message pools only grow.** Editing an earlier message breaks prompt caching.
 - **The free endpoint stalls.** It can hold a call for minutes and then return a 504 inside a 200. The 180 s turn deadline bounds this.
 - **Old `state.json` files** (before 13.12) do not load. Read them as plain JSON.
+- **Two servers can share port 8000.** The Docker container listens on all interfaces and a local `uvicorn` on `127.0.0.1`; the browser's `localhost` reached the local one. On 16.12 the container ran the smoke profile and the local server the dev profile (`TAI_RUNS_DIR=outputs/dev/web-dev`), so check which one answers before reading a run's profile. Stop the one you do not use.
 - **Never hand-edit `outputs/`**, keep no bare numbers in `verdict.json` or `plan.json`, use OpenRouter only, and never contact the companies or suppliers named in the data.
 
 How to run: [running.md](running.md).

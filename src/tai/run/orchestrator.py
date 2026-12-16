@@ -27,7 +27,8 @@ A chair turn that fails fails the run (RunFailed). An expert or critic turn that
 cap, is logged in `state.events` and skipped, with two exceptions that also fail the run: a
 planner that owns plan fields and delivers no section, and a plan that leaves a blocking issue
 standing under a `valid` verdict (the label computed at the end must equal the published one). The state is kept in memory and saved to
-`<trace_dir>/state.json` once, when the run ends or fails; agent_log.jsonl and brief.md are
+`<trace_dir>/state.json` once, when the run ends or fails (every finished turn is also appended to
+`<trace_dir>/turns.jsonl` as the run goes); agent_log.jsonl and brief.md are
 written then too (see tai.run.outputs).
 """
 
@@ -62,6 +63,7 @@ from tai.run.state import (
     Question,
     RunState,
     STANDING,
+    TURNS_FILE,
     TurnRecord,
     TurnRules,
 )
@@ -651,6 +653,7 @@ async def run_idea(
     trace_dir = trace_dir or run_dir
     if not state.input_id:
         state.input_id = derive_input_id(state.idea_source)
+    state.journal_to(trace_dir / TURNS_FILE)
     run = _Run(provider, pack, state, run_dir, router)
     phase: PhaseId | None = PhaseId.INTAKE
     screen_failed = False

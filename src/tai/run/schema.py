@@ -702,8 +702,9 @@ _STEPS: list[StepSpec] = [
     ),
     StepSpec(
         PhaseId.DEBATE, "openings", "expert",
-        "Give your opening assessment of the idea from your area only. Open an issue for every "
-        "problem in the idea that would stop it going ahead unchanged (blocking) or weaken it (minor).",
+        "Give your opening assessment of the idea from your area only, keeping to the points that "
+        "decide it. Open an issue for each problem in the idea that would stop it going ahead "
+        "unchanged (blocking) or weaken it (minor): at most five, merging related problems into one.",
         "position", Position,
     ),
     StepSpec(

@@ -168,7 +168,9 @@ class OpenRouterChatModel(ChatModel):
             payload["max_tokens"] = req.max_tokens
         if req.seed is not None:
             payload["seed"] = req.seed
-        if req.reasoning_effort is not None:
+        if req.reasoning_max_tokens is not None:
+            payload["reasoning"] = {"max_tokens": req.reasoning_max_tokens}
+        elif req.reasoning_effort is not None:
             payload["reasoning"] = {"effort": req.reasoning_effort}
         if req.json_schema is not None:
             payload["response_format"] = {
@@ -234,6 +236,7 @@ class OpenRouterChatModel(ChatModel):
             finish_reason=choice.get("finish_reason"),
             usage=usage,
             raw=data,
+            reasoning=choice["message"].get("reasoning") or "",
         )
 
 

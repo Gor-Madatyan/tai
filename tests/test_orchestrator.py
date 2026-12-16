@@ -80,6 +80,8 @@ class Call:
     retry: bool  # the request carries a rejected reply (a temporary copy of the pool)
     max_tokens: int | None = None
     timeout: float | None = None
+    effort: str | None = None
+    reasoning_cap: int | None = None
 
 
 @dataclass
@@ -101,7 +103,8 @@ class FakeModel(ChatModel):
         phase, step, agent = re.match(r"# Turn t\d+: phase `(\w+)`, step `(\w+)`\. You are `(\w+)`", turn).groups()
         retry = request.messages[-1].content.startswith("Your reply was rejected")
         self.rec.calls.append(
-            Call(phase, step, agent, [(m.role.value, m.content) for m in request.messages], retry, request.max_tokens, request.timeout)
+            Call(phase, step, agent, [(m.role.value, m.content) for m in request.messages], retry, request.max_tokens, request.timeout,
+                 request.reasoning_effort, request.reasoning_max_tokens)
         )
         self.rec.active += 1
         self.rec.max_active = max(self.rec.max_active, self.rec.active)
@@ -115,7 +118,8 @@ class FakeModel(ChatModel):
         common(phase, step, agent, turn, reply)
         out = self.scenario(phase, step, agent, turn if not retry else turn + "\n#RETRY", reply)
         if out is CUT_OFF:  # the model spent the whole budget reasoning and wrote no text
-            return ChatResponse(content="", model="fake/model", finish_reason="length", usage=Usage(10, 10, 0.0))
+            return ChatResponse(content="", model="fake/model", finish_reason="length", usage=Usage(10, 10, 0.0),
+                                reasoning="Let me think. " * 3 + "Going round in circles.")
         content = out if isinstance(out, str) else json.dumps(reply)
         return ChatResponse(content=content, model="fake/model", finish_reason="stop", usage=Usage(10, 10, 0.0, cached_tokens=4))
 
@@ -1054,6 +1058,45 @@ def test_reply_cut_off_with_no_text_is_retried_with_a_bigger_budget(tmp_path):
     assert [c.max_tokens for c in intake] == [4000, 8000, 16000]
     [t1] = [t for t in state.turns if t.n == 1]
     assert t1.status == "ok" and "no answer text" in t1.errors[0]
+    # At low effort the retries cap the reasoning at half the budget instead.
+    assert [(c.effort, c.reasoning_cap) for c in intake] == [("low", None), ("low", 4000), ("low", 8000)]
+
+
+def test_no_text_cut_off_is_retried_at_a_lower_effort_with_a_note(tmp_path):
+    """Run 20261216-155108 (P02): market_pricing reasoned through 8K, 16K and 32K tokens at medium
+    effort and never answered. A bigger budget alone does not stop that: the retry reasons one
+    effort level lower, then with a reasoning cap, and is told why. The reasoning's end is kept."""
+    cut = {"n": 0}
+
+    def scenario(phase, step, agent, user, r):
+        if step == "normalize" and cut["n"] < 2:
+            cut["n"] += 1
+            return CUT_OFF
+        return None
+
+    roster = ROSTER.model_copy(update={"agents": [
+        a.model_copy(update={"reasoning_effort": "high", "max_tokens": 12000}) if a.id == "chair" else a for a in ROSTER.agents
+    ]})
+    provider = FakeProvider(scenario)
+    state = RunState(run_id="test", pack_id="sha256:test", idea="a white clay mask", idea_source="text")
+    pack = make_pack().model_copy(update={"roster": roster})
+    asyncio.run(run_idea(provider, pack, state, tmp_path))
+    intake = [c for c in provider.rec.calls if c.step == "normalize"]
+    assert [(c.max_tokens, c.effort, c.reasoning_cap) for c in intake] == [
+        (12000, "high", None), (24000, "medium", None), (32000, "low", None)
+    ]
+    notes = ["spent its whole output budget reasoning" in c.messages[-1][1] for c in intake]
+    assert notes == [False, True, True]
+    [t1] = [t for t in state.turns if t.n == 1]
+    assert "(effort high)" in t1.errors[0] and "(effort medium)" in t1.errors[1]
+    assert len(t1.cut_off_reasoning) == 2 and t1.cut_off_reasoning[0].endswith("Going round in circles.")
+
+
+def test_every_finished_turn_is_appended_to_the_journal(tmp_path):
+    """The state is saved only when the run ends; turns.jsonl lets a failed turn be read before that."""
+    state, _ = run(lambda *a: None, tmp_path)
+    lines = (tmp_path / "turns.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["n"] for line in lines] == [t.n for t in state.turns]
 
 
 def test_critic_schema_names_only_experts_and_the_critic():
