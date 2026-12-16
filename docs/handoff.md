@@ -30,7 +30,7 @@ Everything after `02d2c03` (13.12) was committed on 16.12, in the commit after i
 - the benchmark fixes;
 - this handoff, with the old log moved to `handoff-history.md`.
 
-The removal of the domain packs (16.12, below) is committed on the branch `remove-domain-packs`.
+The removal of the domain packs (16.12, below) was committed and merged into `main` on 16.12.
 
 The user asks before every commit, so ask before committing.
 
