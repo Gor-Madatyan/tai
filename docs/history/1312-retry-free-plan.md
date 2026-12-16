@@ -1,12 +1,14 @@
+_Archived proposal (13.12). Steps 1–6 are not built; the open items are tracked in [../handoff.md](../handoff.md)._
+
 # Making the harness deterministic and removing retries
 
 Implementation plan · 13 December 2026 · working tree on `speaking-model` above `2b4fe0c`
 
 **Start with the plan fields and the state transitions.** Drafts and revisions accounted for 17 of the 20 retries across five smoke runs. More importantly, a reply can pass every check and still change the wrong issue, cite an unrelated fact as a price, or leave a required section undelivered. Fix those paths before removing the retry loops.
 
-This is a proposal. The current [turn layer](turn-layer.md) still retries. The evidence below comes from the saved runs, the local source, 27 passing offline tests and additional fake-provider probes. No new model calls were made.
+This is a proposal. The current [turn layer](../turn-layer.md) still retries. The evidence below comes from the saved runs, the local source, 27 passing offline tests and additional fake-provider probes. No new model calls were made.
 
-**Status, 13.12.2026.** The six P0 reproductions and the P1 lint case below are fixed in the working tree, each with a regression test (37 offline tests; 40 with the typed plan fields). The fixes are in the table's last column. From step 3, the plan fields are typed (proposals A, C, D) and labelled assumptions are allowed (E): see the [handoff](handoff-history.md#typed-plan-fields-and-labelled-assumptions-1312). From step 2, a roster records the contract it was made for and an older one is refused (B, code side); `brief.md` is rendered within 500 words (step 5). The rest of steps 1–6 of the [implementation order](#implementation-order) is still open, and the turn layer still retries. Replaying the five saved runs: none would have failed or been rejected under the new rules. 18 plan-phase status changes to earlier issues (A 5, P01 8, P02 5) would have been kept as notes, and the answers to the final question in sample A would have left I19, I20 and I21 `open` instead of `answered` after the critic's final review.
+**Status, 13.12.2026.** The six P0 reproductions and the P1 lint case below are fixed in the working tree, each with a regression test (37 offline tests; 40 with the typed plan fields). The fixes are in the table's last column. From step 3, the plan fields are typed (proposals A, C, D) and labelled assumptions are allowed (E): see the [handoff](1312-fixes.md#typed-plan-fields-and-labelled-assumptions-1312). From step 2, a roster records the contract it was made for and an older one is refused (B, code side); `brief.md` is rendered within 500 words (step 5). The rest of steps 1–6 of the [implementation order](#implementation-order) is still open, and the turn layer still retries. Replaying the five saved runs: none would have failed or been rejected under the new rules. 18 plan-phase status changes to earlier issues (A 5, P01 8, P02 5) would have been kept as notes, and the answers to the final question in sample A would have left I19, I20 and I21 `open` instead of `answered` after the critic's final review.
 
 [Evidence](#evidence-from-the-five-runs) · [Reproductions](#risks-reproduced-offline) · [Build sequence](#implementation-order) · [Cost](#cost-and-latency-priorities) · [A–G review](#disposition-of-the-existing-proposals) · [Release checks](#release-checklist)
 
@@ -17,11 +19,11 @@ This is a proposal. The current [turn layer](turn-layer.md) still retries. The e
 3. **Complete or explicitly failed.** A successful run meets all required coverage, grounding and output checks. A failure leaves a private diagnostic trace and preserves the previous deliverable. An unavailable market price and a crashed planner are different outcomes.
 4. **Lower cost per usable judgment.** Count rejected work, failed runs, routing and bootstrap. A cheaper run that omits the difficult cases fails the quality test.
 
-Keep the [agreed design](handoff-history.md#decisions) including OpenRouter only, a generic engine with pack-owned domain rules, fixed experts, creator order, chair moderation, expert isolation, append-only pools with all documents, critic review, code-derived labels and no resume. Keep the existing screen and final-answer concurrency exceptions. Preserve the labelled-number rule, data confidentiality and no supplier contact. Never edit a generated result to make it pass.
+Keep the [agreed design](1312-design.md#decisions) including OpenRouter only, a generic engine with pack-owned domain rules, fixed experts, creator order, chair moderation, expert isolation, append-only pools with all documents, critic review, code-derived labels and no resume. Keep the existing screen and final-answer concurrency exceptions. Preserve the labelled-number rule, data confidentiality and no supplier contact. Never edit a generated result to make it pass.
 
 ## Evidence from the five runs
 
-The baseline is `outputs/dev/newfmt-1312/<input_id>/trace/state.json` with the adjacent deliverables. It uses the same stale smoke roster throughout. The raw files are private and gitignored. For the timeline see the [handoff](handoff-history.md#smoke-run-of-the-new-format-1312).
+The baseline is `outputs/dev/newfmt-1312/<input_id>/trace/state.json` with the adjacent deliverables. It uses the same stale smoke roster throughout. The raw files are private and gitignored. For the timeline see the [handoff](1312-runs.md#smoke-run-of-the-new-format-1312).
 
 | Input | Verdict | Turns | Extra attempts | Prompt tokens less cache reads | Completion tokens | Brief words |
 |---|---|---:|---:|---:|---:|---:|
@@ -53,15 +55,15 @@ Even a 99% success rate per required call gives only about a 55% chance of finis
 
 | Finding | Evidence and consequence |
 |---|---|
-| The price rule already reaches the model | The emitted [section schema](../src/tai/run/schema.py) says “Competitor prices from the data, each a fact with its row.” The inner list accepts arbitrary strings. All six price rejections included a `missing` reference. More instructions alone leave this invalid choice available. |
+| The price rule already reaches the model | The emitted [section schema](../../src/tai/run/schema.py) says “Competitor prices from the data, each a fact with its row.” The inner list accepts arbitrary strings. All six price rejections included a `missing` reference. More instructions alone leave this invalid choice available. |
 | Empty prices can be correct | P02 t045 delivered seven fact references. At t049 the critic challenged their comparability. The planner removed them at t053 and the critic accepted that at t055. Preserve the reason for exclusion. A quota for prices would reward a worse answer. |
-| Clean reasons hide other output problems | All five warning lists were empty. Yet P01's `critic_final_opinion` cites eight distinct record issues and P02's cites one. Ledger IDs occur in issue details in A, B and P01. The [decision checks](../src/tai/run/state.py) cover only some paths into [the writers](../src/tai/run/outputs.py). |
+| Clean reasons hide other output problems | All five warning lists were empty. Yet P01's `critic_final_opinion` cites eight distinct record issues and P02's cites one. Ledger IDs occur in issue details in A, B and P01. The [decision checks](../../src/tai/run/state.py) cover only some paths into [the writers](../../src/tai/run/outputs.py). |
 | The verdict and the final state describe different moments | P02 I12 is open in the verdict and resolved in the final trace. P01 I24 goes from open to data gap. Both were minor. The labels stayed the same in these runs. The same mutation path can affect blockers. |
 | The first screen fix is useful but incomplete | Replaying C through the current `_effect` produces three `rules_out` and two `also_unknown`. The saved files predate the fix. Any cited fact or inference still suffices for `rules_out`, even if unrelated to the confirmed failure. **Fixed 13.12** after the typed-plan smoke run showed it in C: only a fact or inference a confirmed failed check rests on rules the idea out. |
 
 ## Risks reproduced offline
 
-The following are synthetic counterexamples using [the test doubles](../tests/test_orchestrator.py), the turn checker or the linter. They are regression cases to add. They do not establish how often the models make these errors.
+The following are synthetic counterexamples using [the test doubles](../../tests/test_orchestrator.py), the turn checker or the linter. They are regression cases to add. They do not establish how often the models make these errors.
 
 | Priority | Reproduction on the audited code | Required result | Fixed (13.12) |
 |---|---|---|---|
@@ -77,7 +79,7 @@ The following are synthetic counterexamples using [the test doubles](../tests/te
 
 ### 1. Establish a baseline and a single request boundary
 
-Change [OpenRouter](../src/tai/inference/openrouter.py), [turns](../src/tai/run/turn.py), [bootstrap](../src/tai/bootstrap/creator.py), [routing](../src/tai/run/router.py) and both reporting paths. Instrument first, then switch the loops off in step 6.
+Change [OpenRouter](../../src/tai/inference/openrouter.py), [turns](../../src/tai/run/turn.py), [bootstrap](../../src/tai/bootstrap/creator.py), [routing](../../src/tai/run/router.py) and both reporting paths. Instrument first, then switch the loops off in step 6.
 
 - Give every scheduled operation a unique key such as `(run_id, turn_number, purpose)`. Reserve it before dispatch. Use separate keys for bootstrap and each question. Enforce one submission per key at the transport boundary, including simultaneous requests. Never mint a new key to repeat a failed task.
 - Record requested and returned model, schema and policy hashes, effective parameters, phase, step, parent question or review issue, duration, result category, usage, cache reads/writes and reported cost. Count actual outbound requests even on exceptions. Keep raw replies and errors private. Log only a safe failure code in public artifacts.
@@ -88,10 +90,10 @@ Change [OpenRouter](../src/tai/inference/openrouter.py), [turns](../src/tai/run/
 
 ### 2. Compile the team and the rules before the run
 
-Work in [bootstrap](../src/tai/bootstrap/), [phase settings](../src/tai/orchestrator/phases.py), [the catalog](../config/model_catalog.yaml) and [the team guidance](../config/team_guidance.md). (The domain pack this plan named was removed on 16.12; its content is now the optional [bentonite team notes](../team_notes/bentonite.md).)
+Work in [bootstrap](../../src/tai/bootstrap/), [phase settings](../../src/tai/orchestrator/phases.py), [the catalog](../../config/model_catalog.yaml) and [the team guidance](../../config/team_guidance.md). (The domain pack this plan named was removed on 16.12; its content is now the optional [bentonite team notes](../../team_notes/bentonite.md).)
 
 1. Let the creator supply role focus, expertise, model choice and order. Build the system message in code from that data and the current policy. Remove process instructions from generated role text and the old 50-word minimum. Reconcile `CHAIR_DESCRIPTION`, `CREATOR_SYSTEM`, `EXPERT_PHASE_TEXT`, `HOW_*` and the economics wording of the team notes. The chair explains a computed label. It never chooses one.
-2. Bind the saved roster to pack hash, contract version, catalog/profile hash and creator configuration. Hash the effective roster separately. Run the same validator after pinning phases and attaching owners on both create and load. Today `assemble_pack` can add a planner after order validation, and [the CLI loader](../scripts/run_turn.py) discards wrapper metadata. Reject stale or incompatible rosters before inference. Allow private reuse of an exact match. Avoid a second creator call on identical pack activation.
+2. Bind the saved roster to pack hash, contract version, catalog/profile hash and creator configuration. Hash the effective roster separately. Run the same validator after pinning phases and attaching owners on both create and load. Today `assemble_pack` can add a planner after order validation, and [the CLI loader](../../scripts/run_turn.py) discards wrapper metadata. Reject stale or incompatible rosters before inference. Allow private reuse of an exact match. Avoid a second creator call on identical pack activation.
 3. Check complete, unique owner coverage for the deliverable profile, exact order permutations, primary sources, catalog eligibility, model context, family separation where required, and configured strong-tier limits. The smoke family waiver stays explicit. Budget calls and spend separately from the number of agents. Remove misleading automatic fallback instructions from catalog text.
 4. Check capacity for all required turns, including moderation and reviews. Before dispatch reserve closing turns and the rest of any admitted question chain. Disable asking when an answer, moderation and continuation will not fit. A skipped owner must already have delivered. Fail preflight if the minimum schedule cannot fit.
 
@@ -99,7 +101,7 @@ Work in [bootstrap](../src/tai/bootstrap/), [phase settings](../src/tai/orchestr
 
 ### 3. Make the legal reply small
 
-Use [StepSpec and the Pydantic models](../src/tai/run/schema.py) as the starting point. Put field constraints next to their types. A field specification owns its public path, owner, allowed kinds and units, required evidence, empty case, text policy and size. Generate the schema descriptions, a short step-specific instruction and local checks from it. Delete the parallel cap table in [state.py](../src/tai/run/state.py). Today `ProcessStep.step` says eight words and accepts twelve. Use eight consistently unless the product requirement changes.
+Use [StepSpec and the Pydantic models](../../src/tai/run/schema.py) as the starting point. Put field constraints next to their types. A field specification owns its public path, owner, allowed kinds and units, required evidence, empty case, text policy and size. Generate the schema descriptions, a short step-specific instruction and local checks from it. Delete the parallel cap table in [state.py](../../src/tai/run/state.py). Today `ProcessStep.step` says eight words and accepts twelve. Use eight consistently unless the product requirement changes.
 
 Keep schemas stable per step, role, question permission and owner fields. Use fixed enums for closed choices. Put changing candidate lists in the final user message and validate selections against that exact snapshot. Test schema variants with per-turn enums only if the reduction in invalid choices warrants measuring cache loss. Strict JSON shape cannot prove evidence or meaning.
 
@@ -142,7 +144,7 @@ For stable live comparisons, pin the effective model configuration and canonical
 
 ### 4. Separate proposing a change from committing it
 
-Refactor [run_turn](../src/tai/run/turn.py), [RunState](../src/tai/run/state.py), [context delivery](../src/tai/run/context.py) and [the phase runners](../src/tai/run/orchestrator.py) around one operation that validates a proposed event and applies it once.
+Refactor [run_turn](../../src/tai/run/turn.py), [RunState](../../src/tai/run/state.py), [context delivery](../../src/tai/run/context.py) and [the phase runners](../../src/tai/run/orchestrator.py) around one operation that validates a proposed event and applies it once.
 
 1. Reserve turn numbers and budgets in creator order. Capture each viewer's allowed references, inbox length and issue versions. For concurrent groups, build all requests from the same pre-group state.
 2. Collect replies without touching shared domain state. Validate shape, actor, phase, evidence, references and permitted transitions against the snapshot. A global ledger hit alone grants no access. Record raw input and the accepted representation separately in the private trace.
@@ -175,7 +177,7 @@ The current phase stop rule checks for `open` blockers. The label also considers
 
 **Economics.** All four plans lack price, cost, CAPEX and payback. The current `drafts` task explicitly forbids assumed prices and costs. Removing “do not invent” from a role prompt alone cannot fix that. Keep the existing policy by default. If the user approves scenario estimates, allow only specified fields with linked comparable evidence, a stated rationale and clear scenario labelling. Never infer supplier quotes, lab results or competitor facts from an assumption. Require a specific missing input and resolution when no defensible basis exists. Do not set a price or CAPEX fill quota. Validate units across owners and preserve the original basis when flattening `capacity_target.why`.
 
-**Publication.** In [outputs.py](../src/tai/run/outputs.py), [the CLI](../scripts/run_idea.py) and [the API](../src/tai/api/runs.py) make publication a separate final operation.
+**Publication.** In [outputs.py](../../src/tai/run/outputs.py), [the CLI](../../scripts/run_idea.py) and [the API](../../src/tai/api/runs.py) make publication a separate final operation.
 
 - Validate typed public models after reference expansion and flattening. Keep `check_no_bare_numbers` as a structural guard. Check nonempty required fields, evidence, allowed reference kinds, wording and coverage on every public path. Keep audit IDs in structured citations and the agent log. Never strip IDs, truncate claims or use a summarizer to salvage rejected prose.
 - Validate the log against accepted events, including question recipients, issue updates and evidence. Keep public diagnostics free of raw provider errors and private documents. Preserve the private trace on validation or write failure.
@@ -190,10 +192,10 @@ Setting `MAX_ATTEMPTS = 1` alone would immediately accept wording violations on 
 
 | Location | Current behavior | Required behavior |
 |---|---|---|
-| [OpenRouterProvider.post](../src/tai/inference/openrouter.py) | Up to four HTTP tries for selected statuses and transport errors. A run turn can reach 3 × 4 POSTs. | One POST. Bound discovery, chat, creator and decision calls with explicit deadlines. Cache the result of capability discovery, including an unavailable result for this run. |
-| [create_roster](../src/tai/bootstrap/creator.py) | Up to three generations with changing seeds or feedback | Validate a compatible cached roster or submit once. Reject a bad proposal and keep the previous active pack. |
-| [run_turn](../src/tai/run/turn.py) | Retries on inference, cutoff, JSON and validation failures. Last wording-only failure is accepted. | Remove the loop, feedback messages, token doubling and warning escape. Reject an incomplete or invalid reply once, with path and rule code. |
-| [Router.route](../src/tai/run/router.py) | Shared HTTP retries, then the chair can route | One decision request at most. On refusal, low confidence or non-auth failure, route within the already scheduled moderation. Validate finite scores and eligible targets. Authentication failure stops the run. |
+| [OpenRouterProvider.post](../../src/tai/inference/openrouter.py) | Up to four HTTP tries for selected statuses and transport errors. A run turn can reach 3 × 4 POSTs. | One POST. Bound discovery, chat, creator and decision calls with explicit deadlines. Cache the result of capability discovery, including an unavailable result for this run. |
+| [create_roster](../../src/tai/bootstrap/creator.py) | Up to three generations with changing seeds or feedback | Validate a compatible cached roster or submit once. Reject a bad proposal and keep the previous active pack. |
+| [run_turn](../../src/tai/run/turn.py) | Retries on inference, cutoff, JSON and validation failures. Last wording-only failure is accepted. | Remove the loop, feedback messages, token doubling and warning escape. Reject an incomplete or invalid reply once, with path and rule code. |
+| [Router.route](../../src/tai/run/router.py) | Shared HTTP retries, then the chair can route | One decision request at most. On refusal, low confidence or non-auth failure, route within the already scheduled moderation. Validate finite scores and eligible targets. Authentication failure stops the run. |
 
 A planned continuation consumes an actual answer or an explicit unanswered notice. A revision addresses a new critic finding against a previously accepted field. Neither may be scheduled by a parse error, failed check, timeout or empty completion. Record the triggering event. Never use a second debate pass to recover a required failed opening.
 
@@ -217,7 +219,7 @@ Keep `session_id` and stable prefixes. Measure cache reads and writes by model, 
 
 ## Disposition of the existing proposals
 
-| [Handoff item](handoff-history.md#harness-contract-proposal-1312) | Recommendation |
+| [Handoff item](1312-runs.md#harness-contract-proposal-1312) | Recommendation |
 |---|---|
 | A · one field specification | **Build first.** Test actual emitted instructions and accepted values, including hidden and conflicting caps. |
 | B · role and process separation | **Build.** Compose process rules in code and validate every loaded roster. A keyword blacklist alone misses paraphrases. |
@@ -227,7 +229,7 @@ Keep `session_id` and stable prefixes. Measure cache reads and writes by model, 
 | F · worked examples | **Test offline first.** Add compact examples only where they resolve ambiguity. Measure the token overhead. |
 | G · field repair calls | **Drop.** A smaller repair is still another generation. Keep field patches for genuine critic-led revisions only. |
 
-For the older [optimization list](harness-optimization.md), implement measurement (10) first. Retain per-agent views and caching (2–3), validate stops, issue semantics and reviews (5, 6, 8), and handle assumptions (7) as above. Avoid transcript windows or document trimming (1, 4) under the current agreement. Take budgets, timeouts and concurrency limits from operations (9). Drop model fallback and resume. Keep the rejected summarizer out.
+For the older optimization list (removed; see git history), implement measurement (10) first. Retain per-agent views and caching (2–3), validate stops, issue semantics and reviews (5, 6, 8), and handle assumptions (7) as above. Avoid transcript windows or document trimming (1, 4) under the current agreement. Take budgets, timeouts and concurrency limits from operations (9). Drop model fallback and resume. Keep the rejected summarizer out.
 
 ## Release checklist
 
@@ -253,6 +255,6 @@ For the older [optimization list](harness-optimization.md), implement measuremen
   - public-field validation (no record ids in the critic's opinion or in issue details);
   - dropping the turn-level retry, which waits until a run shows 0–1 retries.
 
-See [handoff.md](handoff-history.md#session-close-1312-what-is-done-what-is-left).
+See [handoff.md](1312-fixes.md#session-close-1312-what-is-done-what-is-left).
 
-**Update (13.12, after session close):** public-field validation is built: idea-issue titles and details, screen evidence and the critic's opinion name no internal ids, and the opinion cites no record issue. The work is merged into `main`. Still open: dropping the turn-level retry. See [handoff.md](handoff-history.md#public-field-validation-decisions-and-merge-1312).
+**Update (13.12, after session close):** public-field validation is built: idea-issue titles and details, screen evidence and the critic's opinion name no internal ids, and the opinion cites no record issue. The work is merged into `main`. Still open: dropping the turn-level retry. See [handoff.md](1312-fixes.md#public-field-validation-decisions-and-merge-1312).

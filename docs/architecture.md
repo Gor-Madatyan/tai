@@ -4,10 +4,10 @@
 
 The design follows a few decisions, and most of the code exists to enforce them:
 
-1. **Code runs the process; the chair moderates inside it.** The phase order, the speaking order (fixed by the creator at bootstrap), the caps, a forced `not_valid` after a confirmed screen fail, and the output files are decided in Python. Inside a phase the chair (an LLM) chooses what each agent is told, who answers a question, whom to skip and when the phase has done its job, and at the end of the debate it decides the verdict. Code checks every one of those choices before it takes effect. See [speaking-model.md](speaking-model.md).
-2. **LLMs fill in structured messages, and code checks them.** Every turn returns JSON against a strict schema generated from pydantic models. Code then checks the reply against the run state and the rules of the turn (unknown ids, misused number kinds, a premature `end_phase`, a note that names another agent to an expert). A reply that fails goes back to the model with the problems listed.
+1. **Code runs the process; the chair moderates inside it.** The phase order, the speaking order (fixed by the creator at bootstrap), the caps, a forced `not_valid` after a confirmed screen fail, and the output files are decided in Python. Inside a phase the chair (an LLM) chooses what each agent is told, who answers a question, whom to skip and when the phase has done its job. Code checks every one of those choices before it takes effect. Code sets the verdict label from the issue list; the chair writes the reasons and changes around it. See [speaking-model.md](speaking-model.md).
+2. **LLMs fill in structured messages, and code checks them.** Every turn returns JSON against a strict schema generated from pydantic models. Code then checks the reply against the run state and the rules of the turn (unknown ids, misused number kinds, a premature `end_phase`, a note that names another agent to an expert). Slips whose intent is clear are fixed in code; any other failing reply goes back to the model with the problems listed (see [checks.md](checks.md)).
 3. **Every number is labelled.** Agents may state a number only as a ledger entry `{label, value, unit, kind, source}`, with kind `fact`, `inference`, `assumption` or `missing`. The output writers refuse any bare JSON number (a hard rule of the brief).
-4. **Generic engine; environment and prompt kept apart.** Nothing in `src/` mentions bentonite. The environment supplies the reference documents only. The manager's prompt (prose, with optional notes on the team and text attachments) comes with each run, and a creator LLM designs the agents for that run at its start; the team notes are the only way to shape the team (there is no team configuration file since 16.12). The inputs to be judged never sit in the environment. See [environment-and-prompt.md](environment-and-prompt.md).
+4. **Generic engine; environment and prompt kept apart.** Nothing in `src/` mentions bentonite. The environment supplies the reference documents only. The manager's prompt (prose, with optional notes on the team and text attachments) comes with each run, and a creator LLM designs the agents for that run at its start; the team notes are the only way to shape the team (there is no team configuration file). The inputs to be judged never sit in the environment. See [environment-and-prompt.md](environment-and-prompt.md).
 5. **One gateway.** All model calls go through OpenRouter's OpenAI-compatible API, behind a small provider interface.
 
 ## Packages
@@ -111,7 +111,7 @@ There are two ways to drive it, and both use the same code path:
 | Which planner fills which plan field (`plan.owners`); which planners revise (open plan-phase issues); plan.json assembled from the fields | The fields' content; the plan summary (chair) |
 | The four output files: layout, order, the effect of each reason, the brief's page, the agent log, the bare-number guard | The texts: findings, changes, statements, plan fields (short, checked for wording) |
 
-Rosters are not reproducible: the creator runs at temperature 0.2 with a seed, but providers do not guarantee determinism. Since the guided pack was removed (16.12), code fixes only the team size and the two built-in agents; team notes that name the experts, their ids, phases and sources (such as [team_notes/bentonite.md](../team_notes/bentonite.md)) are what keep teams comparable, and the creator follows them by instruction, not by a code check. Each run dir keeps the `roster.json` it ran with.
+Rosters are not reproducible: the creator runs at temperature 0.2 with a seed, but providers do not guarantee determinism. Code fixes only the team size and the two built-in agents; team notes that name the experts, their ids, phases and sources (such as [team_notes/bentonite.md](../team_notes/bentonite.md)) are what keep teams comparable, and the creator follows them by instruction, not by a code check. Each run dir keeps the `roster.json` it ran with.
 
 ## Configuration surface
 
@@ -126,7 +126,7 @@ Rosters are not reproducible: the creator runs at temperature 0.2 with a seed, b
 | `TAI_ROUTER_MODEL`, `TAI_ROUTER_THRESHOLD` | env (default `perplexity/pplx-decider-v1.3:free`, 0.6; `off` disables) | [run/router.py](../src/tai/run/router.py) |
 | Team guidance | [config/team_guidance.md](../config/team_guidance.md) (`AGENT_TEAM_GUIDANCE` for another path) | [bootstrap/config.py](../src/tai/bootstrap/config.py) |
 | Team notes, attachments | per run: `POST /runs` body, or `--team-notes` / `--attach` | [bootstrap/creator.py](../src/tai/bootstrap/creator.py) |
-| Caps, team size (4–7) | code constants | [orchestrator/phases.py](../src/tai/orchestrator/phases.py), [bootstrap/roster.py](../src/tai/bootstrap/roster.py) |
+| Caps, team size (4–7) | code constants (nothing in a run's input changes them) | [orchestrator/phases.py](../src/tai/orchestrator/phases.py), [bootstrap/roster.py](../src/tai/bootstrap/roster.py) |
 | Turn temperature (0.3), attempts (3), creator temperature (0.2), attempts (3), token floors, ceilings | code constants | [run/turn.py](../src/tai/run/turn.py), [bootstrap/creator.py](../src/tai/bootstrap/creator.py), [bootstrap/roster.py](../src/tai/bootstrap/roster.py) |
 
 ## Inference layer in brief
