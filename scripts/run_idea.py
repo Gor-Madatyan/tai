@@ -10,8 +10,8 @@ tai.run.router; `off` = the chair routes).
     # go to outputs/<input_id>/trace/ (gitignored: they quote the data)
     uv run python scripts/run_idea.py --deliver --idea P01
 
-    # the manager's notes on the team (the bentonite ones ask for the five usual experts)
-    uv run python scripts/run_idea.py --team-notes @team_notes/bentonite.md --idea P01
+    # the manager's notes on the team (general notes for picking any team)
+    uv run python scripts/run_idea.py --team-notes @team_notes/general.md --idea P01
 
     # other notes on the team, and a file attached to the prompt
     uv run python scripts/run_idea.py --idea @idea.md \\

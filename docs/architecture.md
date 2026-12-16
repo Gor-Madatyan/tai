@@ -31,7 +31,7 @@ src/tai/
 web/              the web interface: index.html, app.js, style.css (static, no build step)
 scripts/          push_environment.py, run_idea.py, run_turn.py (CLI entry points)
 config/           model catalogs per profile (prod, dev, smoke), team guidance
-team_notes/       bentonite.md: optional manager's notes asking for the usual bentonite team
+team_notes/       general.md: optional manager's notes for picking any team
 tests/            offline orchestrator tests with a fake provider
 ```
 
@@ -113,7 +113,7 @@ There are two ways to drive it, and both use the same code path:
 | Which planner fills which plan field (`plan.owners`); which planners revise (open plan-phase issues); plan.json assembled from the fields | The fields' content; the plan summary (chair) |
 | The four output files: layout, order, the effect of each reason, the brief's page, the agent log, the bare-number guard | The texts: findings, changes, statements, plan fields (short, checked for wording) |
 
-Rosters are not reproducible: the creator runs at temperature 0.2 with a seed, but providers do not guarantee determinism. Code fixes only the team size and the two built-in agents; team notes that name the experts, their ids, phases and sources (such as [team_notes/bentonite.md](../team_notes/bentonite.md)) are what keep teams comparable, and the creator follows them by instruction, not by a code check. Each run dir keeps the `roster.json` it ran with.
+Rosters are not reproducible: the creator runs at temperature 0.2 with a seed, but providers do not guarantee determinism. Code fixes only the team size and the two built-in agents; the team guidance and general team notes ([team_notes/general.md](../team_notes/general.md)) keep teams alike in what they cover, not in their ids, and the creator follows them by instruction, not by a code check. Each run dir keeps the `roster.json` it ran with.
 
 ## Configuration surface
 

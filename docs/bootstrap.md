@@ -22,23 +22,23 @@ Everything else about the team (which experts, their ids, phases and primary fil
 
 **Sources are primary files, not a filter.** Every agent gets every document in the first message of its pool (see [turn-layer.md](turn-layer.md#pools-and-the-turn-message)), and its `sources` are named there as its own area. A pattern is an exact path, or a prefix ending in `/`, and must match at least one document.
 
-### The bentonite team notes
+### The general team notes
 
 The bentonite environment is `data/02_raw_material.md`, `data/03_equipment/` and `data/04_market/`. The inputs (`data/01_product_profiles/`, `data/05_sample_inputs.md`) and `data/README.md`, which describes them, are not part of it.
 
-[team_notes/bentonite.md](../team_notes/bentonite.md) is the manager's notes for the bentonite runs, passed with `--team-notes @team_notes/bentonite.md`. In prose, it asks for exactly 7 agents: the chair, the critic and five experts with these ids, phases and primary files, and an owner for every plan field:
+[team_notes/general.md](../team_notes/general.md) is the manager's notes for picking any team, passed with `--team-notes @team_notes/general.md`. They name no expert and no idea: they tell the creator how to build a team that fits the prompt. In prose, they say to:
 
-| Expert | Phases | Primary files | Plan fields |
-|--------|--------|---------------|-------------|
-| `raw_material` | screen, debate, plan | `data/02_raw_material.md` | quality checks |
-| `process_equipment` | debate, plan | `data/03_equipment/` | process steps, equipment, capacity target |
-| `regulatory_compliance` | screen, debate, plan | `data/04_market/standards.csv`, `markets.csv` | claims |
-| `market_pricing` | debate, plan | `data/04_market/` | packaging format, price per unit, competitor prices, sales volume |
-| `unit_economics` | debate, plan | `line_composition.csv`, `markets.csv` | cost per unit, CAPEX |
+- size the team to the idea, add a specialist only for an area the five in the guidance do not cover, and merge close areas when the size is tight;
+- give each expert one job, apart from the others, and a system prompt that says what it checks, not only its title;
+- choose each expert's primary files by what the environment and attachments hold, naming only files that exist;
+- order the experts so that those who build on others' figures (costs, plan, payback) speak after them;
+- put in the screen only experts whose area can stop the idea outright, and everyone useful in the debate;
+- give every plan field to the expert whose area it is, one owner per field;
+- say in `team_rationale` why the team fits, and report any note not followed.
 
-It also asks every expert to treat `data/02_raw_material.md` as its own reading, and says that the prompt may be Russian, the agents answer in English, and the data is incomplete on purpose.
+They also describe the data: one company with one raw material, whose properties every expert reads; data incomplete on purpose (missing machine prices, properties and market figures), which experts must say instead of guessing; and prompts in Russian or English that may contradict themselves, which experts name and answer in English.
 
-These are notes, not constraints. The creator follows them where the rules allow and lists any it did not follow in `team_notes_not_followed`; code does not enforce the ids, phases, sources or owners. Whether the creator follows them reliably has not been run with a real model yet (see [handoff.md](handoff.md)).
+These are notes, not constraints. The creator follows them where the rules allow and lists any it did not follow in `team_notes_not_followed`; code does not enforce them. They fix no ids, so the team can still differ between runs. Whether the creator follows them reliably has not been run with a real model yet (see [handoff.md](handoff.md)).
 
 ## 2. The model catalog
 

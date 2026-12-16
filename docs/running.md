@@ -14,7 +14,7 @@ Environment variables: [configuration.md](configuration.md) (the essentials are 
 ```bash
 uv run python scripts/run_idea.py --idea sample:C                                          # bootstrap, then run
 uv run python scripts/run_idea.py --idea P01 --deliver                                     # deliverable run: outputs/P01/
-uv run python scripts/run_idea.py --idea P01 --team-notes @team_notes/bentonite.md         # the bentonite team notes
+uv run python scripts/run_idea.py --idea P01 --team-notes @team_notes/general.md         # the general team notes
 uv run python scripts/run_idea.py --idea @idea.md --team-notes @team.md --attach quote.csv # other notes and an attachment
 uv run python scripts/run_idea.py --idea P01 --roster roster.json                          # reuse a roster (dev only)
 ```
@@ -52,7 +52,7 @@ A deliverable run first deletes the four files of any earlier run in its directo
 
 ## The bentonite environment
 
-The default environment is `data/02_raw_material.md`, `data/03_equipment/` and `data/04_market/` (`ENVIRONMENT` in [push_environment.py](../scripts/push_environment.py)). It never includes the inputs: `data/01_product_profiles/`, `data/05_sample_inputs.md`, or `data/README.md`, which describes them. Optional team notes that ask for the usual five experts: [team_notes/bentonite.md](../team_notes/bentonite.md).
+The default environment is `data/02_raw_material.md`, `data/03_equipment/` and `data/04_market/` (`ENVIRONMENT` in [push_environment.py](../scripts/push_environment.py)). It never includes the inputs: `data/01_product_profiles/`, `data/05_sample_inputs.md`, or `data/README.md`, which describes them. Optional general team notes for picking a team: [team_notes/general.md](../team_notes/general.md).
 
 ## The server
 

@@ -12,7 +12,7 @@ The inputs to be judged never go in: not the product profiles, not the sample in
 data/README.md, which describes them (it says one sample is a trap). An agent that sees them is
 not judged fairly; the server also refuses a run whose prompt is inside an environment document.
 What the team should look like is not part of the environment: it goes with each run, as the
-manager's team notes (for bentonite, team_notes/bentonite.md).
+manager's team notes (team_notes/general.md).
 """
 
 import argparse

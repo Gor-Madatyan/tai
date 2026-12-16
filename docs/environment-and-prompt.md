@@ -44,7 +44,7 @@ Four guards keep inputs out:
 | The agents never see where the prompt came from | the first message shows only `# The prompt` ([run/context.py](../src/tai/run/context.py)); `idea_source` (for example `sample:C` or a profile path) goes to the outputs only | a file name such as `05_sample_inputs.md` hinting at a test |
 | Facts read from the prompt cite `prompt`, not a file | `RunState._fact_source` turns `input`, `idea` or `the prompt` into `prompt` | the input's file name appearing in the ledger that other agents see |
 
-The bentonite team notes ([team_notes/bentonite.md](../team_notes/bentonite.md)) name no input either, because the creator reads them. They carry the useful data notes from `data/README.md`: the one clay, the gaps in the equipment data, and contradicting profile fields.
+The general team notes ([team_notes/general.md](../team_notes/general.md)) name no input either, because the creator reads them. They carry the useful data notes from `data/README.md`: the one clay, the gaps in the equipment data, and contradicting profile fields.
 
 What `find_leak` does not catch: a paraphrase of the prompt, or a document that holds *other* inputs (for example P02's profile while P01 is judged). The environment list is what prevents those. Whoever pushes an environment is responsible for leaving the inputs out.
 
@@ -52,7 +52,7 @@ What `find_leak` does not catch: a paraphrase of the prompt, or a document that 
 
 `team_notes` is prose: experts the manager wants (with ids, phases and primary files if it matters), plan owners, areas to stress, roles to leave out. It is the only way to shape the team.
 
-- For the bentonite environment, [team_notes/bentonite.md](../team_notes/bentonite.md) asks for five named experts and every plan owner (see [bootstrap.md](bootstrap.md)). Pass it with `--team-notes @team_notes/bentonite.md` or as `team_notes` in `POST /runs`.
+- [team_notes/general.md](../team_notes/general.md) holds general notes for picking any team: how to size it, separate the jobs, choose sources, order the experts and give every plan field one owner (see [bootstrap.md](bootstrap.md)). Pass it with `--team-notes @team_notes/general.md` or as `team_notes` in `POST /runs`.
 - Only the agent creator reads the notes; the agents in the run never see them.
 - The creator follows the notes where the limits below allow. It lists every note it did not follow in `team_notes_not_followed`, each with the reason, and `GET /runs/{id}` returns that list as `team.team_notes_not_followed`. Code does not check that report.
 - A note that asks for an area to be covered is met by an expert whose scope includes it; that expert need not be a separate agent.
@@ -75,7 +75,7 @@ What `find_leak` does not catch: a paraphrase of the prompt, or a document that 
 
 The creator uses the prompt to decide which areas matter for this idea. It is told not to judge the idea: no system prompt may restate the prompt's claims as facts, quote its figures or hint at the outcome. That is an instruction, not a code check.
 
-So the team can differ from one idea to the next. Code keeps only the size and the two built-in agents fixed. Team notes that name the experts keep the team stable where that matters: the bentonite notes ask for 7 agents, the five experts' ids, phases and primary files, and every plan owner. The creator follows them by instruction; code does not check that it did. Without notes, two runs of P01 and P02 may have different experts.
+So the team can differ from one idea to the next. Code keeps only the size and the two built-in agents fixed. The general team notes and the team guidance push every team the same way (the five areas, one job per expert, one owner per plan field), but name no expert, so the team still fits each idea. The creator follows them by instruction; code does not check that it did. Two runs of the same idea may have different experts.
 
 ## What the creator returns
 
@@ -98,7 +98,7 @@ A roster records the process contract its prompts were written for (`ROSTER_CONT
 
 ## Still open
 
-- The bentonite team notes have not yet been run with a real model: whether the creator gives the five experts, their phases, sources and plan owners (or reports why not) is unchecked. Documents-only runs, other team notes and attachments have been run (see [runs.md](runs.md)).
+- The general team notes have not yet been run with a real model: whether the creator follows them (or reports why not) is unchecked. Documents-only runs, other team notes and attachments have been run (see [runs.md](runs.md)).
 - Team notes and attachments have been run through the CLI, not yet through `POST /runs`.
 - `find_leak` misses a paraphrase of the prompt, and a document holding another input.
 - Binary attachments (PDF, xlsx) are out of scope: text only.

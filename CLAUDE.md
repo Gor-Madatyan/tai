@@ -6,7 +6,7 @@ The agreed core, in short:
 
 - OpenRouter is the only LLM gateway.
 - A generic engine. Two inputs: the environment (reference documents, pushed once) and the manager's prompt (prose, with optional team notes and text attachments). People write only markdown or CSV. There are no domain packs: no `pack.yaml` or other team configuration file.
-- Bootstrap creates the set of experts per run, from the environment and the prompt. What must stay stable about the team is asked for in the team notes (for bentonite, `team_notes/bentonite.md`); code fixes only the team size and the built-in chair and critic.
+- Bootstrap creates the set of experts per run, from the environment and the prompt. What must stay stable about the team is asked for in the team notes (`team_notes/general.md`: general notes for picking any team, not a fixed roster); code fixes only the team size and the built-in chair and critic.
 - The inputs to be judged (product profiles, sample ideas, `data/README.md`) never go into the environment, so the evaluation stays fair.
 - The orchestrator is code (a state machine).
 

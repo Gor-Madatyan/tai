@@ -33,6 +33,7 @@ These pages describe `main` as of commit `8f7e0c6` (the web interface of 16.12.2
 
 Reference:
 
+- [REPORT.md](../REPORT.md): the one-page submission report (design, what worked, what did not, cost per run)
 - [glossary.md](glossary.md)
 - [api.md](api.md): the HTTP API
 - [web.md](web.md): the web interface

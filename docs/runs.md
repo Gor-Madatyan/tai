@@ -55,4 +55,4 @@ All are documents only (no team notes) unless noted.
 - **Turns and time.** A debated run takes 53–77 turns and 10–14 minutes on the free profile. About a third of the turns are chair moderations. A screen fail ends in 6 turns, in under 2½ minutes.
 - **Retries.** 3–11 per debated run.
 - **Blocking issues.** 10–20 per `valid_with_changes` verdict.
-- **Cost.** Shows as `$0.0000` on the free profile, so cost on a paid profile is still unmeasured.
+- **Cost.** Shows as `$0.0000` on the free profile. A large successful dev-profile run (about 70 turns) costs about $0.17 (the user's figure, quoted in [REPORT.md](../REPORT.md)); the prod profile has not been tested.

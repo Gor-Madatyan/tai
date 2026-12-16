@@ -7,7 +7,7 @@ I want a pet-retail channel expert, id `retail_channels`, in the debate and the 
 Its primary files are under `data/04_market/`. Give it the sales volume.
 ```
 
-The creator adds the expert on top of the areas in the team guidance, never in place of one. It reports every note it did not follow, with the reason, in `team_notes_not_followed` (shown by `GET /runs/{id}` and in `roster.json`). [team_notes/bentonite.md](../team_notes/bentonite.md) is a full example that asks for the five usual bentonite experts. The limits are fixed in code:
+The creator adds the expert on top of the areas in the team guidance, never in place of one. It reports every note it did not follow, with the reason, in `team_notes_not_followed` (shown by `GET /runs/{id}` and in `roster.json`). [team_notes/general.md](../team_notes/general.md) is an example of general notes (they name no expert; to ask for one, add a line to your notes). The limits are fixed in code:
 
 - 4 to 7 agents, the chair and the critic included;
 - screen 1–2 experts, debate at least 2, plan at least 1;

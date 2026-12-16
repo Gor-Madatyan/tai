@@ -71,7 +71,7 @@ If you chose another host port with `TAI_PORT` (Docker only), use that instead o
 ### In the web interface
 
 1. **Reference documents**: check that documents are loaded (the sidebar shows it, with a red border when none are). Add files or a folder, remove what does not belong, then **Save changes**.
-2. **New run**: write or load the idea (the manager's prompt, required). Optionally add **context files** (facts about this one idea only, such as a supplier quote) and **notes on the team** (experts you want, areas to stress; [team_notes/bentonite.md](team_notes/bentonite.md) is a ready example). Start the run.
+2. **New run**: write or load the idea (the manager's prompt, required). Optionally add **context files** (facts about this one idea only, such as a supplier quote) and **notes on the team** (experts you want, areas to stress; [team_notes/general.md](team_notes/general.md) holds general notes for picking any team). Start the run.
 3. **Runs** (the sidebar): open your run. While it runs the page shows its phase and a draft verdict, marked unfinished. When the banner says "Run finished", read the **Brief** tab first, then **Verdict**, **Plan**, **Team** (who judged it, and why) and **Log**. A failed run has a **Resubmit** button.
 
 Details of every page: [docs/web.md](docs/web.md).
@@ -82,7 +82,7 @@ One idea, end to end, without a server (the idea can be `sample:A`/`B`/`C`, `P01
 
 ```bash
 uv run python scripts/run_idea.py --idea sample:C
-uv run python scripts/run_idea.py --idea P01 --team-notes @team_notes/bentonite.md
+uv run python scripts/run_idea.py --idea P01 --team-notes @team_notes/general.md
 uv run python scripts/run_idea.py --idea P01 --deliver        # the deliverable: outputs/P01/
 ```
 
@@ -146,7 +146,7 @@ src/tai/      the engine (inference, orchestrator, bootstrap, run, api)
 web/          the web interface (static HTML, CSS and JS), served at /ui/
 scripts/      run_idea.py, run_turn.py, push_environment.py; run and stop for Docker (.sh, .ps1, .cmd)
 config/       model catalogs per profile, team guidance
-team_notes/   bentonite.md: optional team notes for the bentonite runs
+team_notes/   general.md: optional general notes for picking any team
 tests/        offline tests
 docs/         how it works, the handoff, the history
 data/         the confidential data pack (gitignored)
