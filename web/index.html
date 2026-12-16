@@ -78,28 +78,26 @@
         <div class="cmp there"><b>Not here</b>: facts about one idea only, such as a supplier quote for it. Add those as
           context files when you <a href="#/new">start the run</a>.</div>
       </div>
-      <p class="muted small">The server keeps one set in memory. A new load replaces it, and runs already started keep theirs.
-        It is lost when the server restarts, so load it again then.</p>
+      <p class="muted small">The server keeps one set in memory; runs already started keep the set they started with. It is
+        lost when the server restarts, so load it again then. Add or remove documents below, then save: nothing changes on the
+        server until you do.</p>
 
-      <div class="panel" id="env-current"></div>
-
-      <h2>Load new reference documents</h2>
-      <div class="warn">Never include the inputs to be judged (product profiles, sample ideas, or anything that says what a good
-        answer is): every agent would read them as reference data. Untick them below.</div>
-
-      <form id="env-form" class="form">
-        <label>Name <input name="name" required placeholder="bentonite"></label>
-        <div class="row">
-          <label class="file-btn">Add a folder…<input type="file" name="folder" webkitdirectory multiple hidden></label>
+      <form id="env-form" class="panel env-panel">
+        <div id="env-status" class="env-status"></div>
+        <div class="warn small">Never include the inputs to be judged (product profiles, sample ideas, or anything that says what a
+          good answer is): every agent would read them as reference data. Remove them from the list before saving.</div>
+        <div class="row env-tools">
           <label class="file-btn">Add files…<input type="file" name="files" multiple accept=".md,.csv,.txt" hidden></label>
-          <label class="inline">Path prefix <input name="prefix" placeholder="data/" size="10"></label>
-          <button type="button" class="link" id="env-clear">Clear list</button>
+          <label class="file-btn">Add a folder…<input type="file" name="folder" webkitdirectory multiple hidden></label>
+          <span class="muted small">Only .md, .csv and .txt are added; hidden files are skipped.</span>
         </div>
-        <p class="muted small">Only .md, .csv and .txt files are kept; hidden files are skipped. Paths are sent as shown.</p>
-        <table class="files"><thead><tr><th></th><th>Path</th><th class="num">Size</th></tr></thead><tbody id="env-files"></tbody></table>
-        <div class="row end">
+        <table class="files env-docs"><thead><tr><th>Document</th><th class="num">Size</th><th>Status</th>
+          <th class="act"><button type="button" class="link small" id="env-remove-all">Remove all</button></th></tr></thead>
+          <tbody id="env-files"></tbody></table>
+        <div class="env-save">
           <span id="env-count" class="muted"></span>
-          <button class="primary" type="submit">Load documents</button>
+          <button type="button" id="env-discard">Discard changes</button>
+          <button class="primary" type="submit">Save changes</button>
         </div>
         <div class="result" id="env-result"></div>
       </form>
@@ -107,6 +105,7 @@
         <div><b>Reference documents loaded.</b> <span class="muted">Runs started from now on read them.</span></div>
         <a class="button primary" href="#/new">New run →</a>
       </div>
+      <p class="env-unload"><button type="button" class="link danger" id="env-unload" hidden>Unload all reference documents…</button></p>
     </section>
   </template>
 
@@ -145,6 +144,9 @@
             <span class="dz-sub muted small">Every .md, .csv and .txt file inside is added, subfolders included; hidden and other files are skipped.
               Choose another folder to add more.</span>
           </div>
+          <div class="ctx-notice" id="ctx-notice" hidden></div>
+          <div class="ctx-head" id="ctx-head" hidden><span id="ctx-count"></span>
+            <button type="button" class="link small danger" id="ctx-clear">Remove all</button></div>
           <ul id="attachments" class="ctx-files"></ul>
         </section>
 

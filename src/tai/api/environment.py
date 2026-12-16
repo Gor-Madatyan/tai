@@ -1,4 +1,5 @@
-"""PUT /environment stores the documents every run is judged against; GET /environment shows them.
+"""PUT /environment stores the documents every run is judged against; GET shows them, PATCH adds or
+removes documents, DELETE unloads them.
 
 The environment is the company's reference documents (text only: .md, .csv, .txt). Pushing it
 calls no model: the team is bootstrapped per run, from the environment and the manager's prompt
@@ -30,13 +31,25 @@ class EnvironmentIn(BaseModel):
         }
     )
 
-    name: str = Field(description="Human-readable name. Not part of `environment_id`.")
+    name: str = Field(default="reference documents", description="Optional display label. Not part of `environment_id`.")
     files: dict[str, str] = Field(
         description=(
             f"Relative path -> file contents. Documents must end in {', '.join(TEXT_SUFFIXES)}. Paths use "
             "`/`, must be relative, have no `..` segments and may not start with `attachments/`."
         )
     )
+
+
+class EnvironmentPatch(BaseModel):
+    """Changes to the active environment: documents to add or replace, documents to remove, a new name."""
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"files": {"data/new_quote.md": "# Quote\n..."}, "remove": ["data/old.md"]}]}
+    )
+
+    name: str | None = Field(default=None, description="New display name; omitted keeps the current one.")
+    files: dict[str, str] = Field(default_factory=dict, description="Documents to add, or to replace if the path exists.")
+    remove: list[str] = Field(default_factory=list, description="Paths to remove. Each must be in the active environment.")
 
 
 router = APIRouter(prefix="/environment", tags=["environment"])
@@ -57,6 +70,32 @@ def put_environment(body: EnvironmentIn, request: Request) -> dict:
     return {"environment_id": env.environment_id, "name": env.name, "files": len(env.files)}
 
 
+@router.patch("")
+def patch_environment(body: EnvironmentPatch, request: Request) -> dict:
+    """Change the active environment without sending it all again: remove documents by path, add or
+    replace others, rename it. The result is checked like a PUT and gets a new `environment_id`.
+    Runs already started keep the environment they started with. 404 if none is loaded; 422 for a
+    path to remove that is not loaded, a bad new path, or a result with no documents (use DELETE)."""
+    env = active(request)
+    unknown = [p for p in body.remove if p not in env.files]
+    if unknown:
+        raise HTTPException(422, f"not in the environment: {', '.join(unknown)}")
+    files = {p: t for p, t in env.files.items() if p not in body.remove} | body.files
+    try:
+        new = build_environment(body.name or env.name, files)
+    except PackError as e:
+        raise HTTPException(422, str(e)) from None
+    request.app.state.environment = new
+    return {"environment_id": new.environment_id, "name": new.name, "files": len(new.files)}
+
+
+@router.delete("", status_code=204)
+def delete_environment(request: Request) -> None:
+    """Unload the environment. Runs already started keep theirs; new runs get 404 until one is loaded."""
+    active(request)
+    request.app.state.environment = None
+
+
 def active(request: Request) -> Environment:
     env = request.app.state.environment
     if env is None:
@@ -71,4 +110,5 @@ def get_environment(request: Request) -> dict:
         "environment_id": env.environment_id,
         "name": env.name,
         "paths": sorted(env.files),
+        "sizes": {p: len(t.encode()) for p, t in sorted(env.files.items())},
     }

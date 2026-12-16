@@ -154,7 +154,7 @@ async function loadEnvSummary() {
   let env = null;
   try {
     env = await api("GET", "/environment");
-    box.replaceChildren(h("span", { class: "ok" }, "● "), h("b", {}, env.name), ` · ${nFiles(env.paths.length)} loaded`);
+    box.replaceChildren(h("span", { class: "ok" }, "● "), `${nFiles(env.paths.length)} loaded`);
   } catch (e) {
     box.replaceChildren(h("span", { class: "none" }, "● "), e.status === 404 ? "None loaded: runs need them" : e.message);
   }
@@ -205,7 +205,7 @@ async function viewHome() {
   const env = await loadEnvSummary();
   if (!$("#home-env-status")) return;
   $("#home-env-status").replaceChildren(...(env
-    ? [h("span", { class: "ok" }, "● Loaded: "), h("b", {}, env.name), ` · ${nFiles(env.paths.length)}`]
+    ? [h("span", { class: "ok" }, "● Loaded: "), nFiles(env.paths.length)]
     : [h("span", { class: "none" }, "● None loaded. "), "Load them before starting a run."]));
 }
 
@@ -213,58 +213,88 @@ async function viewHome() {
 
 async function viewEnvironment(justPushed) {
   mount("tpl-environment");
-  const current = $("#env-current");
   const env = await loadEnvSummary();
-  current.replaceChildren(env
-    ? h("div", {}, h("div", {}, h("b", {}, env.name), " ", h("code", { class: "muted" }, env.environment_id.slice(0, 19) + "…")),
-        h("details", {}, h("summary", {}, `${env.paths.length} documents`), h("pre", {}, env.paths.join("\n"))))
-    : h("div", { class: "muted" }, "No environment is loaded. Runs need one."));
-  if (env) $("#env-form [name=name]").value = env.name;
+  const form = $("#env-form");
+  if (!form) return;
+  const loaded = new Map(env ? env.paths.map((p) => [p, env.sizes?.[p]]) : []); // path -> size on the server
+  const removed = new Set(); // loaded paths marked for removal
+  const added = new Map(); // path -> File, not yet saved
+  $("#env-status").replaceChildren(env
+    ? h("span", {}, h("span", { class: "ok" }, "● "), h("b", {}, `${nFiles(loaded.size)} loaded`))
+    : h("span", {}, h("span", { class: "none" }, "● "), "Nothing loaded yet. Add the company's documents and save."));
+  $("#env-unload").hidden = !env;
   $("#env-next").hidden = !env;
   if (justPushed) $("#env-next").classList.add("flash");
 
-  const files = new Map(); // path -> {file, on}
-  const form = $("#env-form"), tbody = $("#env-files");
+  const dirty = () => added.size > 0 || removed.size > 0;
   const draw = () => {
-    const prefix = form.prefix.value.trim();
-    tbody.replaceChildren(...[...files].sort(([a], [b]) => a.localeCompare(b)).map(([path, f]) => {
-      const cb = h("input", { type: "checkbox", checked: f.on, onchange: () => { f.on = cb.checked; draw(); } });
-      return h("tr", { class: f.on ? null : "off" }, h("td", {}, cb), h("td", {}, prefix + path), h("td", { class: "num" }, fmtSize(f.file.size)));
-    }));
-    const on = [...files.values()].filter((f) => f.on);
-    $("#env-count").textContent = files.size ? `${on.length} of ${files.size} files selected` : "No files added.";
+    const paths = [...new Set([...loaded.keys(), ...added.keys()])].sort((a, b) => a.localeCompare(b));
+    const rows = paths.map((path) => {
+      const isNew = added.has(path), isLoaded = loaded.has(path), gone = removed.has(path) && !isNew;
+      const size = isNew ? added.get(path).size : loaded.get(path);
+      const status = isNew ? (isLoaded ? badge("changes", "Replaces loaded") : badge("new", "New, not saved"))
+        : gone ? badge("gone", "Will be removed") : h("span", { class: "muted small" }, "Loaded");
+      const action = gone
+        ? h("button", { type: "button", class: "link small", onclick: () => { removed.delete(path); draw(); } }, "Undo")
+        : h("button", { type: "button", class: "link small danger", title: isNew ? "Take it off the list" : "Remove it from the reference documents",
+            onclick: () => { if (isNew) added.delete(path); else removed.add(path); draw(); } }, "Remove");
+      return h("tr", { class: gone ? "off" : isNew ? "added" : null }, h("td", {}, path),
+        h("td", { class: "num" }, size == null ? "" : fmtSize(size)), h("td", {}, status), h("td", { class: "act" }, action));
+    });
+    $("#env-files").replaceChildren(...(rows.length ? rows
+      : [h("tr", {}, h("td", { colspan: 4, class: "empty muted" }, "No documents. Add files or a folder above."))]));
+    const keep = [...loaded.keys()].filter((p) => !removed.has(p) && !added.has(p)).length + added.size;
+    const parts = [];
+    if (added.size) parts.push(`${added.size} to add`);
+    if (removed.size) parts.push(`${removed.size} to remove`);
+    $("#env-count").replaceChildren(...(dirty()
+      ? [h("b", {}, "Unsaved: "), parts.join(", "), ` · ${nFiles(keep)} after saving`]
+      : [env ? "No unsaved changes." : "Add documents, then save."]));
+    form.querySelector("button[type=submit]").disabled = !dirty();
+    $("#env-discard").disabled = !dirty();
+    $("#env-remove-all").disabled = ![...loaded.keys()].some((p) => !removed.has(p)) && !added.size;
   };
   const add = (list, folder) => {
     for (const file of list) {
       const path = folder ? file.webkitRelativePath : file.name;
       if (!TEXT.test(path) || path.split("/").some((p) => p.startsWith("."))) continue;
-      files.set(path, { file, on: true });
+      added.set(path, file);
+      removed.delete(path);
     }
+    $("#env-result").replaceChildren();
     draw();
   };
   form.folder.addEventListener("change", (e) => { add(e.target.files, true); e.target.value = ""; });
   form.files.addEventListener("change", (e) => { add(e.target.files, false); e.target.value = ""; });
-  form.prefix.addEventListener("input", draw);
-  $("#env-clear").addEventListener("click", () => { files.clear(); draw(); });
+  $("#env-remove-all").addEventListener("click", () => { added.clear(); loaded.forEach((_, p) => removed.add(p)); draw(); });
+  $("#env-discard").addEventListener("click", () => { added.clear(); removed.clear(); draw(); });
+  $("#env-unload").addEventListener("click", async () => {
+    if (!confirm(`Unload all ${nFiles(loaded.size)}? New runs cannot start until documents are loaded again. Runs already started keep theirs.`)) return;
+    try { await api("DELETE", "/environment"); await viewEnvironment(); }
+    catch (err) { $("#env-result").replaceChildren(h("span", { class: "error" }, err.message)); }
+  });
   draw();
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const result = $("#env-result"), btn = form.querySelector("button[type=submit]");
-    const prefix = form.prefix.value.trim();
-    const chosen = [...files].filter(([, f]) => f.on);
-    if (!chosen.length) return void (result.replaceChildren(h("span", { class: "error" }, "Add at least one document.")));
+    const files = {};
     btn.disabled = true;
     try {
-      const body = { name: form.name.value.trim(), files: {} };
-      for (const [path, f] of chosen) body.files[prefix + path] = await f.file.text();
-      const r = await api("PUT", "/environment", body);
-      files.clear();
+      for (const [path, file] of added) files[path] = await file.text();
+      const keepsLoaded = [...loaded.keys()].some((p) => !removed.has(p) && !added.has(p));
+      let r;
+      if (!keepsLoaded && !added.size) {
+        if (!confirm("This removes every document. Unload the reference documents?")) return;
+        await api("DELETE", "/environment");
+        return void (await viewEnvironment());
+      } else if (!env || !keepsLoaded) r = await api("PUT", "/environment", { files });
+      else r = await api("PATCH", "/environment", { files, remove: [...removed].filter((p) => !added.has(p)) });
       await viewEnvironment(true);
-      $("#env-result").replaceChildren(`Loaded `, h("b", {}, r.name), `: ${r.files} files, `, h("code", {}, r.environment_id));
+      $("#env-result").replaceChildren(h("b", {}, "Saved. "), `${nFiles(r.files)} loaded.`);
     } catch (err) {
       result.replaceChildren(h("span", { class: "error" }, err.message));
-    } finally { btn.disabled = false; }
+    } finally { if (btn.isConnected) draw(); }
   });
 }
 
@@ -277,7 +307,7 @@ async function viewNew() {
   if (!$("#env-line")) return;
   $("#env-line").className = `env-line ${env ? "ok" : "missing"}`;
   $("#env-line").replaceChildren(...(env
-    ? [h("div", {}, "This run reads the reference documents ", h("b", {}, env.name), ` (${nFiles(env.paths.length)}), as every run does.`),
+    ? [h("div", {}, "This run reads the ", h("b", {}, `${nFiles(env.paths.length)}`), " of reference documents, as every run does."),
         h("a", { href: "#/environment", class: "button small" }, "Manage")]
     : [h("div", {}, h("b", {}, "No reference documents are loaded. "),
         "Every run is judged against them, so load them before starting. They are managed on their own page, not added here as context."),
@@ -286,6 +316,7 @@ async function viewNew() {
   startBtn.disabled = !env;
   $("#start-hint").textContent = env ? "" : "Load the reference documents to start a run.";
   const attachments = new Map();
+  const bytes = (text) => new Blob([text]).size;
   // name -> text. A file from a folder keeps its path under the folder (quotes/2026/q1.csv).
   const drawAtt = () => {
     const groups = new Map(); // top folder ("" for loose files) -> names
@@ -296,15 +327,19 @@ async function viewNew() {
     }
     const remove = (names) => { names.forEach((n) => attachments.delete(n)); drawAtt(); };
     const row = (name) => h("li", {}, h("span", { class: "ctx-name" }, name),
-      h("span", { class: "muted small" }, `attachments/${name} · ${fmtSize(attachments.get(name).length)}`),
+      h("span", { class: "muted small" }, `attachments/${name} · ${fmtSize(bytes(attachments.get(name)))}`),
       h("button", { type: "button", class: "link", onclick: () => remove([name]) }, "Remove"));
     $("#attachments").replaceChildren(...[...groups].sort(([a], [b]) => (a === "") - (b === "") || a.localeCompare(b)).map(([top, names]) => top
       ? h("li", { class: "ctx-folder" }, h("details", {},
-          h("summary", {}, h("span", { class: "ctx-name" }, `📁 ${top}/`), h("span", { class: "muted small" }, ` ${names.length} file${names.length > 1 ? "s" : ""} · ${fmtSize(names.reduce((n, k) => n + attachments.get(k).length, 0))}`),
+          h("summary", {}, h("span", { class: "ctx-name" }, `📁 ${top}/`), h("span", { class: "muted small" }, ` ${names.length} file${names.length > 1 ? "s" : ""} · ${fmtSize(names.reduce((n, k) => n + bytes(attachments.get(k)), 0))}`),
             h("button", { type: "button", class: "link", onclick: (e) => { e.preventDefault(); remove(names); } }, "Remove folder")),
           h("ul", { class: "ctx-files" }, names.map(row))))
       : names.map(row)).flat());
+    const total = [...attachments.values()].reduce((n, t) => n + bytes(t), 0);
+    $("#ctx-head").hidden = !attachments.size;
+    $("#ctx-count").textContent = `${nFiles(attachments.size)} for this run · ${fmtSize(total)}`;
   };
+  $("#ctx-clear").addEventListener("click", () => { attachments.clear(); $("#ctx-notice").hidden = true; drawAtt(); });
   // "Load from a file" fills the prompt or the team notes with the file's text.
   for (const input of form.querySelectorAll("input[data-into]")) {
     input.addEventListener("change", async () => {
@@ -319,10 +354,20 @@ async function viewNew() {
   }
   const usable = (path) => TEXT.test(path) && !path.split("/").some((p) => p.startsWith("."));
   const addContext = async (entries) => { // [path, File]
-    let skipped = 0;
-    for (const [path, f] of entries) usable(path) ? attachments.set(path, await f.text()) : skipped++;
+    let skipped = 0, added = 0;
+    const replaced = [];
+    for (const [path, f] of entries) {
+      if (!usable(path)) { skipped++; continue; }
+      if (attachments.has(path)) replaced.push(path); else added++;
+      attachments.set(path, await f.text());
+    }
     drawAtt();
-    $("#run-result").replaceChildren(...(skipped ? [h("span", { class: "muted" }, `${skipped} file${skipped > 1 ? "s" : ""} skipped (hidden, or not .md, .csv or .txt).`)] : []));
+    const parts = [];
+    if (added) parts.push(`Added ${nFiles(added)}.`);
+    if (replaced.length) parts.push(`Replaced ${replaced.length > 3 ? nFiles(replaced.length) : replaced.join(", ")} with the new copy.`);
+    if (skipped) parts.push(`Skipped ${nFiles(skipped)} (hidden, or not .md, .csv or .txt).`);
+    $("#ctx-notice").hidden = !parts.length;
+    $("#ctx-notice").textContent = parts.join(" ");
   };
   form.attachments.addEventListener("change", async (e) => { await addContext([...e.target.files].map((f) => [f.name, f])); e.target.value = ""; });
   // Folder picker: the File System Access API reads the folder in place, so the browser shows only its

@@ -4,7 +4,7 @@
 
 | Term | Meaning |
 |------|---------|
-| **environment** | The reference documents every run is judged against: a flat map of path → text (`.md`, `.csv`, `.txt`). Pushed with `PUT /environment`, with no model call. Identified by `environment_id`. It never holds the inputs to be judged. |
+| **environment** | The reference documents every run is judged against: a flat map of path → text (`.md`, `.csv`, `.txt`). Pushed with `PUT /environment`, changed with `PATCH` (add or remove documents) or unloaded with `DELETE`, with no model call. Identified by `environment_id`. It never holds the inputs to be judged. |
 | **prompt** | What the manager asks the team to judge, in prose (a product profile or a short note). Agents see it under `# The prompt`, never where it came from (`idea_source`). Facts read from it cite `prompt`. |
 | **team notes** | The manager's optional prose about the team: experts and ids wanted, their phases and primary files, plan owners, areas to stress. The only way to shape the team. Only the creator reads them. It follows them within fixed limits and lists those it did not follow (`team_notes_not_followed`). |
 | **team guidance** | [config/team_guidance.md](../config/team_guidance.md): how the creator picks the specialists. Its `## Areas every team covers` bullets are the areas every roster must cover. The roster's `coverage` names the expert for each, and code checks it. |

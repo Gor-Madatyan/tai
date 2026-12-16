@@ -20,7 +20,7 @@ Loads the reference documents every run is judged against. The server keeps one 
 
 | Field | Rules |
 |-------|-------|
-| `name` | Display name. It does not affect `environment_id`. |
+| `name` | Optional display label (default `reference documents`). It does not affect `environment_id`, and no agent or output reads it. The web interface does not send it. |
 | `files` | Path → full UTF-8 text. Documents end in `.md`, `.csv` or `.txt`, and at least one is required. |
 
 A path that breaks these rules returns `422`:
@@ -33,7 +33,13 @@ A non-text file (a `pack.yaml`, for example) is refused too.
 
 Response: `{"environment_id": "sha256:…", "name": "bentonite", "files": 7}`. `environment_id` is the SHA-256 of `files` as canonical JSON (sorted keys, no whitespace).
 
-`GET /environment` returns `environment_id`, `name` and the sorted `paths`, or `404` if none is loaded.
+`GET /environment` returns `environment_id`, `name`, the sorted `paths` and `sizes` (path → size in bytes), or `404` if none is loaded.
+
+## `PATCH /environment` and `DELETE /environment`
+
+`PATCH` changes the active environment without sending it all again: `{"name": "…", "files": {path: text}, "remove": [path, …]}`, every field optional. `files` adds documents or replaces those with the same path; `remove` drops loaded documents by path. The result is checked like a `PUT`, gets a new `environment_id`, and answers like `PUT`. Runs already started keep theirs. `404` if none is loaded; `422` for a path to remove that is not loaded, a bad new path, or a result with no documents.
+
+`DELETE` unloads the environment (`204`; `404` if none is loaded). New runs then get `404` until one is loaded.
 
 **The environment must not hold the inputs to be judged.** Product profiles, sample ideas and anything that says what a good answer is would reach every agent as reference data. To push the bentonite environment, which leaves the inputs out: `uv run python scripts/push_environment.py --name bentonite` (see [running.md](running.md)).
 
