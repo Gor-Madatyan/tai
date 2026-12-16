@@ -14,3 +14,8 @@ docs/
 tests/
 Dockerfile
 compose.yaml
+
+# Host-side launch scripts (Docker run/stop) are not needed inside the image.
+scripts/*.sh
+scripts/*.ps1
+scripts/*.cmd

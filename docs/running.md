@@ -69,6 +69,18 @@ Open http://localhost:8000/ (it redirects to `/ui/`) for the web interface, whic
 
 ## Docker
 
+The run and stop scripts in [scripts/](../scripts/) wrap compose, one per shell:
+
+| Shell | Start | Stop |
+| --- | --- | --- |
+| sh, bash, zsh (macOS, Linux, WSL, Git Bash) | `scripts/run.sh` | `scripts/stop.sh` |
+| PowerShell (Windows, or `pwsh` anywhere) | `scripts\run.ps1` | `scripts\stop.ps1` |
+| cmd (Windows) | `scripts\run.cmd` | `scripts\stop.cmd` |
+
+The run script checks that Docker is running and `.env` exists, creates `outputs/`, builds `tai:latest` if the image is missing (or always with `--build`, `-Build` in PowerShell), then runs `docker compose up -d` and prints the URL. The stop script runs `docker compose down`; the image and `outputs/` stay. They work from any folder. [.gitattributes](../.gitattributes) keeps `.sh` files LF and `.cmd` files CRLF, and `.dockerignore` keeps the scripts out of the image.
+
+The same by hand:
+
 ```bash
 docker compose up -d --build                                              # server and web interface on http://localhost:8000/
 docker compose exec tai python scripts/push_environment.py --name bentonite

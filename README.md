@@ -37,9 +37,11 @@ The bentonite data pack lives in `data/`. It is confidential and gitignored, so 
 Or in Docker (needs `.env`; `data/` is mounted read-only, runs land in `./outputs`):
 
 ```bash
-docker compose up -d --build
+scripts/run.sh                 # builds the image first if it is missing; scripts/stop.sh stops it
 docker compose exec tai python scripts/push_environment.py --name bentonite
 ```
+
+On Windows use `scripts\run.ps1` / `scripts\stop.ps1` (PowerShell) or `scripts\run.cmd` / `scripts\stop.cmd` (cmd).
 
 - CLI options, dev and deliverable runs, Docker: [docs/running.md](docs/running.md)
 - HTTP API: [docs/api.md](docs/api.md)
@@ -104,7 +106,7 @@ Then bump `ROSTER_CONTRACT`, and raise `MAX_AGENTS` if the team needs the room.
 ```
 src/tai/      the engine (inference, orchestrator, bootstrap, run, api)
 web/          the web interface (static HTML, CSS and JS), served by the server at /ui/
-scripts/      push_environment.py, run_idea.py, run_turn.py
+scripts/      push_environment.py, run_idea.py, run_turn.py; run and stop for Docker (.sh, .ps1, .cmd)
 config/       model catalogs per profile, team guidance
 team_notes/   bentonite.md: optional team notes for the bentonite runs
 tests/        offline tests with a fake provider
