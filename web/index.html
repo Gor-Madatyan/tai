@@ -13,12 +13,25 @@
       <span class="tagline">AI team that judges product ideas</span>
     </header>
 
-    <a id="env-card" class="env-card" href="#/environment">
-      <div class="label">Reference documents</div>
-      <div id="env-summary" class="muted">loading…</div>
-    </a>
-
-    <a class="button primary block" href="#/new">+ New run</a>
+    <nav class="flow" aria-label="Workflow">
+      <a id="env-card" class="flow-step" href="#/environment">
+        <span class="flow-no">1</span>
+        <span class="flow-body"><span class="flow-title">Reference documents</span>
+          <span class="flow-sub">Once, shared by every run</span>
+          <span id="env-summary" class="flow-status muted">loading…</span></span>
+      </a>
+      <a id="new-card" class="flow-step" href="#/new">
+        <span class="flow-no">2</span>
+        <span class="flow-body"><span class="flow-title">New run</span>
+          <span class="flow-sub">The idea, and context for it only</span>
+          <span id="new-summary" class="flow-status muted"></span></span>
+      </a>
+      <div class="flow-step static">
+        <span class="flow-no">3</span>
+        <span class="flow-body"><span class="flow-title">Results</span>
+          <span class="flow-sub">Verdict, plan, brief, log: pick a run below</span></span>
+      </div>
+    </nav>
 
     <div class="runs-head">
       <span class="label">Runs</span>
@@ -34,18 +47,48 @@
   <!-- Views, cloned into <main> by app.js -->
 
   <template id="tpl-empty">
-    <section class="view empty">
-      <h1>Pick a run, or start one</h1>
-      <p class="muted">Push the environment (the reference documents) once, then start a run with the manager's prompt.
-        Each run bootstraps its own team, debates the idea and writes a verdict, a plan, a brief and the log.</p>
+    <section class="view home">
+      <h1>How a run works</h1>
+      <p class="muted">An AI team judges a product idea against the company's reference documents and writes a verdict, a plan
+        and a brief. There are two kinds of input, and they go in different places.</p>
+      <ol class="pipeline">
+        <li id="home-env" class="pipe-step">
+          <span class="flow-no">1</span>
+          <div><h3>Load the reference documents <span class="when">once</span></h3>
+            <p>The company's own documents: raw material, equipment, market data. Every run is judged against them, so load them
+              once, before the first run, and again only when they change or the server restarts.</p>
+            <p class="pipe-status" id="home-env-status"></p>
+            <a class="button" id="home-env-btn" href="#/environment">Load reference documents</a></div>
+        </li>
+        <li id="home-new" class="pipe-step">
+          <span class="flow-no">2</span>
+          <div><h3>Start a run with the idea <span class="when">each idea</span></h3>
+            <p>Write or load the idea to judge. Add context files only for facts about this one idea, such as a supplier quote;
+              they are not kept for other runs. Company documents do not go here.</p>
+            <a class="button" id="home-new-btn" href="#/new">New run</a></div>
+        </li>
+        <li class="pipe-step">
+          <span class="flow-no">3</span>
+          <div><h3>Read the results <span class="when">a few minutes later</span></h3>
+            <p>The team is built for the idea, debates it and writes a verdict, a plan, a brief and the log. Pick a run in the
+              sidebar.</p></div>
+        </li>
+      </ol>
     </section>
   </template>
 
   <template id="tpl-environment">
     <section class="view">
+      <div class="eyebrow">Step 1 of 3 · once, before any run</div>
       <h1>Reference documents <span class="muted small">(the environment)</span></h1>
-      <p class="muted">The company's documents every run is judged against, shared by all runs. For facts that belong to one idea only, add context files when you start the run. The server keeps one in memory;
-        a new push replaces it and runs already started keep theirs. It is lost on restart, so push it again.</p>
+      <div class="compare">
+        <div class="cmp here"><b>Load here</b>: the company's own documents that every idea is judged against, such as raw
+          material specs, equipment lists and market data. All runs share them.</div>
+        <div class="cmp there"><b>Not here</b>: facts about one idea only, such as a supplier quote for it. Add those as
+          context files when you <a href="#/new">start the run</a>.</div>
+      </div>
+      <p class="muted small">The server keeps one set in memory. A new load replaces it, and runs already started keep theirs.
+        It is lost when the server restarts, so load it again then.</p>
 
       <div class="panel" id="env-current"></div>
 
@@ -69,16 +112,20 @@
         </div>
         <div class="result" id="env-result"></div>
       </form>
+      <div class="next" id="env-next" hidden>
+        <div><b>Reference documents loaded.</b> <span class="muted">Next: start a run with the idea to judge.</span></div>
+        <a class="button primary" href="#/new">Step 2: New run →</a>
+      </div>
     </section>
   </template>
 
   <template id="tpl-new">
     <section class="view">
+      <div class="eyebrow">Step 2 of 3 · once per idea</div>
       <h1>New run</h1>
       <p class="muted">A run calls paid or rate-limited models through OpenRouter and takes several minutes.</p>
       <form id="run-form" class="form">
-        <div class="inputs-intro muted small">A run has up to three inputs. Every run also reads the
-          <a href="#/environment">reference documents</a> loaded on the server, which are shared by all runs.</div>
+        <div class="env-line" id="env-line"></div>
 
         <section class="input-card">
           <header><span class="step-no">1</span><div><h3>The idea to judge <span class="req">required</span></h3>
@@ -88,12 +135,15 @@
         </section>
 
         <section class="input-card">
-          <header><span class="step-no">2</span><div><h3>Context for this idea <span class="opt">optional</span></h3>
-            <p class="muted">Extra facts the team can rely on while brainstorming this idea: a supplier quote, lab results, a price list,
-              market notes. The agents read them next to the reference documents and may cite them as facts. They go with this run only.</p></div></header>
+          <header><span class="step-no">2</span><div><h3>Context for this idea only <span class="opt">optional</span></h3>
+            <p class="muted">Facts about this one idea that are not in the reference documents: a supplier quote for it, lab results,
+              a price list. The agents read them next to the reference documents and may cite them as facts. They go with this run
+              only and are not kept for the next one.</p></div></header>
+          <div class="hint">Company documents (raw material, equipment, market data) belong in the
+            <a href="#/environment">reference documents</a>, not here: load them once and every run reads them.</div>
           <div class="dropzone" id="dropzone">
             <span class="dz-icon" aria-hidden="true">＋</span>
-            <span class="dz-title">Add context files or folders</span>
+            <span class="dz-title">Add context for this idea</span>
             <span class="dz-sub muted">Drop files or whole folders here (several at once), or choose them:</span>
             <div class="row dz-buttons">
               <label class="file-btn">Choose files…<input type="file" name="attachments" multiple accept=".md,.csv,.txt" hidden></label>
@@ -124,7 +174,7 @@
           </div>
         </details>
 
-        <div class="row end"><button class="primary big" type="submit">Start run</button></div>
+        <div class="row end"><span id="start-hint" class="muted small"></span><button class="primary big" type="submit">Start run</button></div>
         <div class="result" id="run-result"></div>
       </form>
     </section>

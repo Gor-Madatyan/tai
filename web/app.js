@@ -42,6 +42,7 @@ async function api(method, path, body) {
   return data;
 }
 
+const nFiles = (n) => `${n} file${n === 1 ? "" : "s"}`;
 const fmtSize = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`);
 const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString() : "");
 const badge = (cls, text, big) => h("span", { class: `badge ${cls}${big ? " big" : ""}` }, text);
@@ -146,16 +147,23 @@ function markdown(src) {
 
 let runsCache = [];
 
+let envState; // undefined until known, null when none is loaded
+
 async function loadEnvSummary() {
   const box = $("#env-summary");
+  let env = null;
   try {
-    const env = await api("GET", "/environment");
-    box.replaceChildren(h("span", { class: "ok" }, "● "), h("b", {}, env.name), ` · ${env.paths.length} files`);
-    return env;
+    env = await api("GET", "/environment");
+    box.replaceChildren(h("span", { class: "ok" }, "● "), h("b", {}, env.name), ` · ${nFiles(env.paths.length)} loaded`);
   } catch (e) {
-    box.replaceChildren(h("span", { class: "none" }, "● "), e.status === 404 ? "none loaded: push one" : e.message);
-    return null;
+    box.replaceChildren(h("span", { class: "none" }, "● "), e.status === 404 ? "Not loaded yet: start here" : e.message);
   }
+  envState = env;
+  $("#env-card").classList.toggle("done", !!env);
+  $("#env-card").classList.toggle("todo", !env);
+  $("#new-card").classList.toggle("locked", !env);
+  $("#new-summary").textContent = env ? "" : "Load the reference documents first";
+  return env;
 }
 
 async function loadRuns() {
@@ -187,13 +195,29 @@ async function route() {
   if (hash === "#/environment") viewEnvironment();
   else if (hash === "#/new") viewNew();
   else if ((m = hash.match(/^#\/runs\/([\w-]+)$/))) viewRun(m[1]);
-  else mount("tpl-empty");
+  else viewHome();
   loadRuns();
+}
+
+// Home: the workflow, with where the user stands
+
+async function viewHome() {
+  mount("tpl-empty");
+  const env = await loadEnvSummary();
+  if (!$("#home-env")) return;
+  $("#home-env").classList.add(env ? "done" : "current");
+  $("#home-new").classList.add(env ? "current" : "locked");
+  $("#home-env-status").replaceChildren(...(env
+    ? [h("span", { class: "ok" }, "✓ Loaded: "), h("b", {}, env.name), ` · ${nFiles(env.paths.length)}`]
+    : [h("span", { class: "none" }, "● Not loaded yet. "), "Runs cannot start until it is."]));
+  $("#home-env-btn").textContent = env ? "Replace the reference documents" : "Load reference documents";
+  $("#home-env-btn").classList.toggle("primary", !env);
+  $("#home-new-btn").classList.toggle("primary", !!env);
 }
 
 // Environment
 
-async function viewEnvironment() {
+async function viewEnvironment(justPushed) {
   mount("tpl-environment");
   const current = $("#env-current");
   const env = await loadEnvSummary();
@@ -202,6 +226,8 @@ async function viewEnvironment() {
         h("details", {}, h("summary", {}, `${env.paths.length} documents`), h("pre", {}, env.paths.join("\n"))))
     : h("div", { class: "muted" }, "No environment is loaded. Runs need one."));
   if (env) $("#env-form [name=name]").value = env.name;
+  $("#env-next").hidden = !env;
+  if (justPushed) $("#env-next").classList.add("flash");
 
   const files = new Map(); // path -> {file, on}
   const form = $("#env-form"), tbody = $("#env-files");
@@ -239,9 +265,9 @@ async function viewEnvironment() {
       const body = { name: form.name.value.trim(), files: {} };
       for (const [path, f] of chosen) body.files[prefix + path] = await f.file.text();
       const r = await api("PUT", "/environment", body);
-      result.replaceChildren(`Pushed `, h("b", {}, r.name), `: ${r.files} files, `, h("code", {}, r.environment_id));
       files.clear();
-      viewEnvironment();
+      await viewEnvironment(true);
+      $("#env-result").replaceChildren(`Loaded `, h("b", {}, r.name), `: ${r.files} files, `, h("code", {}, r.environment_id));
     } catch (err) {
       result.replaceChildren(h("span", { class: "error" }, err.message));
     } finally { btn.disabled = false; }
@@ -250,9 +276,21 @@ async function viewEnvironment() {
 
 // New run
 
-function viewNew() {
+async function viewNew() {
   mount("tpl-new");
   const form = $("#run-form");
+  const env = await loadEnvSummary();
+  if (!$("#env-line")) return;
+  $("#env-line").className = `env-line ${env ? "ok" : "missing"}`;
+  $("#env-line").replaceChildren(...(env
+    ? [h("span", { class: "flow-no small done" }, "✓"), h("div", {}, h("b", {}, "Step 1 done. "), "This run reads the reference documents ",
+        h("b", {}, env.name), ` (${nFiles(env.paths.length)}), like every run.`), h("a", { href: "#/environment", class: "button small" }, "Change")]
+    : [h("span", { class: "flow-no small" }, "!"), h("div", {}, h("b", {}, "Load the reference documents first. "),
+        "Every run is judged against them, and a run cannot start without them. Load them once; do not add them here as context."),
+        h("a", { href: "#/environment", class: "button primary small" }, "Go to step 1")]));
+  const startBtn = form.querySelector("button[type=submit]");
+  startBtn.disabled = !env;
+  $("#start-hint").textContent = env ? "" : "Load the reference documents (step 1) to start a run.";
   const attachments = new Map();
   // name -> text. A file from a folder keeps its path under the folder (quotes/2026/q1.csv).
   const drawAtt = () => {
