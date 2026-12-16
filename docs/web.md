@@ -8,16 +8,16 @@ Code: [web/](../web/) (`index.html`, `app.js`, `style.css`). The app mounts the 
 
 | View | Address | What it does |
 |------|---------|--------------|
-| Environment | `#/environment` | Shows the active environment (`GET /environment`). Pushes a new one (`PUT /environment`) from a chosen folder or files: only `.md`, `.csv` and `.txt` are kept, hidden files are skipped, each file can be unticked, and an optional prefix (such as `data/`) goes in front of every path. |
-| New run | `#/new` | The prompt, the team notes (each typed or loaded from a file), attachments, `source` and `input_id`, sent to `POST /runs`. The API's errors, such as the leak check's 422, are shown under the form. |
+| Reference documents | `#/environment` | Shows the active environment (`GET /environment`). Pushes a new one (`PUT /environment`) from a chosen folder or files: only `.md`, `.csv` and `.txt` are kept, hidden files are skipped, each file can be unticked, and an optional prefix (such as `data/`) goes in front of every path. |
+| New run | `#/new` | Three numbered inputs, each with a line on what it does: **the idea to judge** (`prompt`, required), **context for this idea** (`attachments`: a large drop zone for files the agents read next to the reference documents and may cite as facts, for this run only) and **notes on the team** (`team_notes`, read only by the step that designs the team). `source` and `input_id` sit under a collapsed "Run labels". The prompt and notes can be typed or loaded from a file. Sent to `POST /runs`; the API's errors, such as the leak check's 422, are shown under the form. |
 | Run | `#/runs/<run_id>` | Status, phase bar and tabs, read from `GET /runs/{run_id}` and polled every 3 s while the run is running. |
 
-The sidebar lists every run (`GET /runs`, refreshed every 10 s) with its status or verdict, and shows whether an environment is loaded.
+The page calls the environment "reference documents" and attachments "context files"; the API names are unchanged. The sidebar lists every run (`GET /runs`, refreshed every 10 s) with its status or verdict, and shows whether an environment is loaded.
 
 ## A run's tabs
 
 - **Overview**: status, phase, turns, questions, verdict and method, the last turn, the verdict's reasons and the run's events.
-- **Prompt**: the prompt, team notes and attachment names the run was given.
+- **Prompt**: the prompt, team notes and context file names the run was given.
 - **Verdict**: `verdict.json` as cards (reasons with their effect, changes needed, blocking issues, plan blocking issues, minor issues, positions), the remaining fields as a tree, the agents, and the table of every cited number.
 - **Plan**: `plan.json` as a tree.
 - **Brief**: `brief.md` rendered as markdown (headings, lists, tables, bold and italics; the text is escaped first).

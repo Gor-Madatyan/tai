@@ -254,22 +254,20 @@ function viewNew() {
   mount("tpl-new");
   const form = $("#run-form");
   const attachments = new Map();
-  const drawAtt = () => $("#attachments").replaceChildren(...[...attachments.keys()].map((name) =>
-    h("li", {}, name, " ", h("button", { type: "button", class: "link small", title: "Remove", onclick: () => { attachments.delete(name); drawAtt(); } }, "×"))));
-  for (const input of form.querySelectorAll("input[data-into]")) {
-    input.addEventListener("change", async () => {
-      const f = input.files[0];
-      if (!f) return;
-      form[input.dataset.into].value = await f.text();
-      if (input.dataset.into === "prompt" && !form.source.value) form.source.value = f.name;
-      input.value = "";
-    });
-  }
-  form.attachments.addEventListener("change", async (e) => {
-    for (const f of e.target.files) if (TEXT.test(f.name)) attachments.set(f.name, await f.text());
-    e.target.value = "";
+  const drawAtt = () => $("#attachments").replaceChildren(...[...attachments].map(([name, text]) =>
+    h("li", {}, h("span", { class: "ctx-name" }, name), h("span", { class: "muted small" }, `seen by the agents as attachments/${name} · ${fmtSize(text.length)}`),
+      h("button", { type: "button", class: "link", title: "Remove", onclick: () => { attachments.delete(name); drawAtt(); } }, "Remove"))));
+  const addContext = async (list) => {
+    const skipped = [];
+    for (const f of list) TEXT.test(f.name) ? attachments.set(f.name, await f.text()) : skipped.push(f.name);
     drawAtt();
-  });
+    $("#run-result").replaceChildren(...(skipped.length ? [h("span", { class: "error" }, `Skipped (not .md, .csv or .txt): ${skipped.join(", ")}`)] : []));
+  };
+  form.attachments.addEventListener("change", async (e) => { await addContext(e.target.files); e.target.value = ""; });
+  const dz = $("#dropzone");
+  dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("over"); });
+  dz.addEventListener("dragleave", () => dz.classList.remove("over"));
+  dz.addEventListener("drop", (e) => { e.preventDefault(); dz.classList.remove("over"); addContext(e.dataTransfer.files); });
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const result = $("#run-result"), btn = form.querySelector("button[type=submit]");
@@ -369,7 +367,7 @@ const TABS = {
     return h("div", {},
       h("h2", {}, "Prompt"), h("div", { class: "panel" }, h("pre", {}, d.prompt)),
       h("h2", {}, "Team notes"), d.team_notes ? h("div", { class: "panel" }, h("pre", {}, d.team_notes)) : h("p", { class: "muted" }, "None."),
-      h("h2", {}, "Attachments"), d.attachments?.length ? h("ul", { class: "chips" }, d.attachments.map((a) => h("li", {}, `attachments/${a}`))) : h("p", { class: "muted" }, "None."),
+      h("h2", {}, "Context files"), d.attachments?.length ? h("ul", { class: "chips" }, d.attachments.map((a) => h("li", {}, `attachments/${a}`))) : h("p", { class: "muted" }, "None."),
     );
   },
 

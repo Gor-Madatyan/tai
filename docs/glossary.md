@@ -8,7 +8,7 @@
 | **prompt** | What the manager asks the team to judge, in prose (a product profile or a short note). Agents see it under `# The prompt`, never where it came from (`idea_source`). Facts read from it cite `prompt`. |
 | **team notes** | The manager's optional prose about the team: experts and ids wanted, their phases and primary files, plan owners, areas to stress. The only way to shape the team. Only the creator reads them. It follows them within fixed limits and lists those it did not follow (`team_notes_not_followed`). |
 | **team guidance** | [config/team_guidance.md](../config/team_guidance.md): how the creator picks the specialists. Its `## Areas every team covers` bullets are the areas every roster must cover. The roster's `coverage` names the expert for each, and code checks it. |
-| **attachment** | A text file sent with the prompt. Agents see it as `attachments/<name>`. |
+| **attachment** | A text file sent with the prompt: context for this idea only, such as a supplier quote. Agents see it as `attachments/<name>` and may cite it as a fact. The web interface calls it a context file. |
 | **leak check** | `find_leak`: a run whose prompt is inside an environment document is refused. |
 | **pack** | What one run works with: its documents (environment plus attachments), the phase settings and the roster. Not a file anyone writes. Identified by `pack_id`, the SHA-256 of the run's documents. |
 | **roster** | The team the creator designed for one run: one `AgentSpec` per agent (model, token budget, reasoning effort, system prompt, phases, primary files), the speaking `order` per phase, `plan_owners`, `coverage` and `team_notes_not_followed`. Saved as `roster.json`. |

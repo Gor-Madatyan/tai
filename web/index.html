@@ -14,7 +14,7 @@
     </header>
 
     <a id="env-card" class="env-card" href="#/environment">
-      <div class="label">Environment</div>
+      <div class="label">Reference documents</div>
       <div id="env-summary" class="muted">loading…</div>
     </a>
 
@@ -43,13 +43,13 @@
 
   <template id="tpl-environment">
     <section class="view">
-      <h1>Environment</h1>
-      <p class="muted">The company's reference documents every run is judged against. The server keeps one in memory;
+      <h1>Reference documents <span class="muted small">(the environment)</span></h1>
+      <p class="muted">The company's documents every run is judged against, shared by all runs. For facts that belong to one idea only, add context files when you start the run. The server keeps one in memory;
         a new push replaces it and runs already started keep theirs. It is lost on restart, so push it again.</p>
 
       <div class="panel" id="env-current"></div>
 
-      <h2>Push a new environment</h2>
+      <h2>Load new reference documents</h2>
       <div class="warn">Never include the inputs to be judged (product profiles, sample ideas, or anything that says what a good
         answer is): every agent would read them as reference data. Untick them below.</div>
 
@@ -65,7 +65,7 @@
         <table class="files"><thead><tr><th></th><th>Path</th><th class="num">Size</th></tr></thead><tbody id="env-files"></tbody></table>
         <div class="row end">
           <span id="env-count" class="muted"></span>
-          <button class="primary" type="submit">Push environment</button>
+          <button class="primary" type="submit">Load documents</button>
         </div>
         <div class="result" id="env-result"></div>
       </form>
@@ -77,25 +77,46 @@
       <h1>New run</h1>
       <p class="muted">A run calls paid or rate-limited models through OpenRouter and takes several minutes.</p>
       <form id="run-form" class="form">
-        <label><span>Prompt <span class="muted">(required: the idea in prose, any language)</span></span>
-          <textarea name="prompt" rows="12" required placeholder="Can we make clumping cat litter from our clay and sell it in Armenia and Georgia? …"></textarea>
-        </label>
-        <div class="row"><label class="file-btn small">Load prompt from file…<input type="file" data-into="prompt" accept=".md,.txt" hidden></label></div>
+        <div class="inputs-intro muted small">A run has up to three inputs. Every run also reads the
+          <a href="#/environment">reference documents</a> loaded on the server, which are shared by all runs.</div>
 
-        <label><span>Team notes <span class="muted">(optional: experts wanted, areas to stress, roles to leave out)</span></span>
-          <textarea name="team_notes" rows="5" placeholder="I want someone who knows pet-retail channels in the Caucasus."></textarea>
-        </label>
-        <div class="row"><label class="file-btn small">Load team notes from file…<input type="file" data-into="team_notes" accept=".md,.txt" hidden></label></div>
+        <section class="input-card">
+          <header><span class="step-no">1</span><div><h3>The idea to judge <span class="req">required</span></h3>
+            <p class="muted">What the team debates and gives a verdict on: a product profile or a short note, in any language.</p></div></header>
+          <textarea name="prompt" rows="10" required placeholder="Can we make clumping cat litter from our clay and sell it in Armenia and Georgia? …"></textarea>
+          <div class="row"><label class="file-btn small">Load from a file…<input type="file" data-into="prompt" accept=".md,.txt" hidden></label></div>
+        </section>
 
-        <div class="label-like">Attachments <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">(optional .md, .csv, .txt; agents see them as attachments/&lt;name&gt;)</span></div>
-        <div class="row"><label class="file-btn small">Add attachments…<input type="file" name="attachments" multiple accept=".md,.csv,.txt" hidden></label></div>
-        <ul id="attachments" class="chips"></ul>
+        <section class="input-card">
+          <header><span class="step-no">2</span><div><h3>Context for this idea <span class="opt">optional</span></h3>
+            <p class="muted">Extra facts the team can rely on while brainstorming this idea: a supplier quote, lab results, a price list,
+              market notes. The agents read them next to the reference documents and may cite them as facts. They go with this run only.</p></div></header>
+          <label class="dropzone" id="dropzone">
+            <input type="file" name="attachments" multiple accept=".md,.csv,.txt" hidden>
+            <span class="dz-icon" aria-hidden="true">＋</span>
+            <span class="dz-title">Add context files</span>
+            <span class="dz-sub muted">Click to choose, or drop files here · .md, .csv, .txt</span>
+          </label>
+          <ul id="attachments" class="ctx-files"></ul>
+        </section>
 
-        <div class="grid2">
-          <label>Source <input name="source" placeholder="api"></label>
-          <label>Input id <input name="input_id" placeholder="derived from source"></label>
-        </div>
-        <div class="row end"><button class="primary" type="submit">Start run</button></div>
+        <section class="input-card">
+          <header><span class="step-no">3</span><div><h3>Notes on the team <span class="opt">optional</span></h3>
+            <p class="muted">Shape who sits on the team: experts you want, areas to stress, roles to leave out. Only the step that designs the
+              team reads these; the experts never see them, and notes it cannot follow are listed on the run's Team tab.</p></div></header>
+          <textarea name="team_notes" rows="4" placeholder="I want someone who knows pet-retail channels in the Caucasus."></textarea>
+          <div class="row"><label class="file-btn small">Load from a file…<input type="file" data-into="team_notes" accept=".md,.txt" hidden></label></div>
+        </section>
+
+        <details class="input-card labels">
+          <summary>Run labels <span class="muted">(for your records; the agents never see them)</span></summary>
+          <div class="grid2">
+            <label>Source <input name="source" placeholder="api"></label>
+            <label>Input id <input name="input_id" placeholder="derived from source"></label>
+          </div>
+        </details>
+
+        <div class="row end"><button class="primary big" type="submit">Start run</button></div>
         <div class="result" id="run-result"></div>
       </form>
     </section>
