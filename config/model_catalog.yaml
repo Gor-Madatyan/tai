@@ -1,58 +1,27 @@
-# model_catalog: the agent creator may assign ONLY the ids under `models:`, verbatim.
+# model_catalog (prod): the agent creator may assign ONLY the ids under `models:`, verbatim.
 #
 # How this file is used:
-# - Code reads the ids under `models:` (the allowlist) and `max_agents_per_model` (hard caps).
-# - The agent creator reads the whole file word for word. Everything else here is guidance for it.
+# - Code reads the ids under `models:` (the allowlist), `context_tokens` and `max_agents_per_model` (hard caps).
+# - The agent creator reads the whole file word for word. Everything else here is guidance for it, not enforced by code.
 #
-# Prices and context sizes: OpenRouter /models, checked 2026-12-04 (nemotron: 2026-12-16). Prices change; re-check before relying on them.
-# Cost order (cheap -> expensive): deepseek < nemotron ~ haiku < qwen4-max < hydrogen < sol
+# How to choose, in order:
+# 1. Look up the job in `assign_by_job`. Use its model unless a documented reason in `models:` rules it out.
+# 2. Only the strongest model needs a justification (`escalation_to_strongest`). For the others, say in
+#    model_rationale which job it is.
+# 3. Do not look for a cheaper model than the one named: the cost ranks below are already applied.
+#
+# Prices and context sizes: OpenRouter /models, checked 2026-12-16. Prices change; re-check before relying on them.
+# Cost ranks per token, cheapest first:
+#   cheap:     claude-haiku-5.5, deepseek-v4.1-flash-1214, nemotron-3.5-super-vl   (about $0.10-0.15 in, $0.47-0.60 out per Mtok)
+#   mid:       qwen4-max, gemini-4-hydrogen                                        (about 10x the cheap tier)
+#   strongest: gpt-6.2-sol                                                         (about 13x input, 17-20x output of the cheap tier)
 
 models:
-  deepseek/deepseek-v4.1-flash-1017:
-    family: deepseek
-    tier: cheapest
-    price_usd_per_mtok: {input: 0.02, output: 0.20}
-    relative_cost: 1x (baseline)
-    context_tokens: 1048576
-    tools: yes
-    strict_json_schema: yes
-    good_at:
-      - arithmetic and spreadsheet-style calculations from given inputs (costs, margins, payback, sensitivity)
-      - many tool calls in a row; pulling and tabulating data from documents
-      - first-pass triage and classification of an input
-      - designing the crew (it is the crew picker)
-    weak_at:
-      - subtle domain judgment where the answer is not written in the documents
-      - final arbitration of contested blocking issues
-    example_roles: [Intake, Finance, crew picker]
-    avoid_for: [final arbitration of blocking issues, subtle domain judgment]
-
-  nvidia/nemotron-3.5-super-vl:
-    family: nvidia
-    tier: cheap
-    price_usd_per_mtok: {input: 0.15, output: 0.47}
-    relative_cost: ~7.5x input, ~2.4x output vs deepseek
-    context_tokens: 1048576
-    tools: yes
-    strict_json_schema: yes
-    good_at:
-      - extracting facts from long documents, tables and spec sheets
-      - matching requirements against a documented list (equipment specs, standards, packaging formats)
-      - routing and checklist work with clear criteria
-    weak_at:
-      - knowledge the documents do not contain (chemistry, regulation, market behaviour)
-      - acting as an independent reviewer
-    example_roles: [Equipment Planner, Packaging & Claims, routing, extraction, long-doc parsing]
-    avoid_for: [Materials Scientist, Regulatory & Safety, Critic, knowledge-heavy analysis]
-
   anthropic/claude-haiku-5.5:
     family: anthropic
     tier: cheap
     price_usd_per_mtok: {input: 0.10, output: 0.50}   # surcharge above 100K prompt tokens
-    relative_cost: ~5x input, ~2.5x output vs deepseek
     context_tokens: 1000000
-    tools: yes
-    strict_json_schema: yes
     no_temperature_or_seed: true   # code drops these automatically
     good_at:
       - writing clear, well-worded summaries, briefs and final reports
@@ -60,78 +29,91 @@ models:
       - running a discussion: collecting positions, spotting disagreements, asking follow-ups
     weak_at:
       - deep domain reasoning
-      - prompts over 100K tokens (price surcharge)
-    example_roles: [Moderator, Brief Writer]
-    avoid_for: [deep domain reasoning, prompts over 100K tokens]
+    note: the price surcharge above 100K prompt tokens is accepted for the chair, whose prompt grows with the whole run; for an expert whose area needs deep reasoning pick another model
+
+  deepseek/deepseek-v4.1-flash-1214:
+    family: deepseek
+    tier: cheap
+    price_usd_per_mtok: {input: 0.15, output: 0.60}
+    context_tokens: 1048576
+    good_at:
+      - arithmetic and spreadsheet-style calculations from given inputs (costs, margins, payback, sensitivity)
+      - pulling and tabulating data from documents
+      - first-pass triage and classification of an input
+    weak_at:
+      - subtle domain judgment where the answer is not written in the documents
+      - final arbitration of contested blocking issues
+
+  nvidia/nemotron-3.5-super-vl:
+    family: nvidia
+    tier: cheap
+    price_usd_per_mtok: {input: 0.15, output: 0.47}
+    context_tokens: 1048576
+    good_at:
+      - extracting facts from long documents, tables and spec sheets
+      - matching requirements against a documented list (equipment specs, standards, packaging formats)
+      - routing and checklist work with clear criteria
+    weak_at:
+      - knowledge the documents do not contain (chemistry, regulation, market behaviour)
+      - independent review
+    note: reasons at length and can spend a whole output budget on reasoning and return no text; use low reasoning effort and a generous max_tokens
 
   qwen/qwen4-max:
     family: alibaba
     tier: mid
     price_usd_per_mtok: {input: 1.425, output: 4.275}
-    relative_cost: ~70x input, ~20x output vs deepseek (close to hydrogen; not a cheap option)
     context_tokens: 1000000
-    tools: yes
-    strict_json_schema: yes
     good_at:
       - applied domain reasoning beyond the documents (process design, scale-up, demand and positioning)
       - weighing several plausible options and stating trade-offs
     weak_at:
-      - staying brief: verbose, so always cap max_tokens and set reasoning effort explicitly
-      - routine extraction (cheaper models do it as well)
-      - latency-sensitive rounds
-    example_roles: [Market Analyst, Process Engineer]
-    avoid_for: [Critic, routine extraction, latency-sensitive rounds]
-    note: single provider (Alibaba Cloud) -> keep a code fallback
+      - staying brief: verbose, so cap max_tokens and set reasoning effort explicitly
+      - routine extraction (a cheap model does it as well)
+      - independent review
 
   google/gemini-4-hydrogen:
     family: google
-    tier: upper-mid
-    price_usd_per_mtok: {input: 1.50, output: 7.50, reasoning: 7.50}
-    relative_cost: ~75x input, ~37x output vs deepseek; reasoning tokens are billed
+    tier: mid
+    price_usd_per_mtok: {input: 1.50, output: 7.50, reasoning: 7.50}   # reasoning tokens are billed
     context_tokens: 1048576
-    tools: yes
-    strict_json_schema: yes
     good_at:
       - independent critique: finding weak assumptions, contradictions, unsupported numbers
       - cross-checking long contexts and several agents' outputs against the source data
     weak_at:
-      - cost if used widely; reserve it
-    example_roles: [Critic, independent second view, long-context cross-checks]
-    note: reserve Google for the Critic so family-independence holds
+      - cost if used widely
+    note: reserved for the critic, so the critic's family differs from every expert's
 
   openai/gpt-6.2-sol:
     family: openai
     tier: strongest
     price_usd_per_mtok: {input: 2.00, output: 10.00}   # input price doubles above 272K prompt tokens
-    relative_cost: ~100x input, ~50x output vs deepseek
     context_tokens: 1050000
-    tools: yes
-    strict_json_schema: yes
     no_temperature: true   # code drops it automatically
     good_at:
       - expert judgment where a wrong answer is costly and cannot be read off the documents
         (e.g. whether a raw material can physically or chemically meet a spec; whether a product is legal or safe to sell)
       - resolving a contested blocking issue that cheaper agents disagree on
     weak_at:
-      - anything a cheaper tier can do; routine extraction; formatting
-    example_roles: [Materials Scientist, Regulatory & Safety, escalation on contested blocking issues]
-    avoid_for: [routine extraction, formatting, anything a cheaper tier can do]
+      - anything a cheaper model can do; routine extraction; formatting
 
-# Pick a model by the KIND OF WORK the role does, not by its name.
-# Start at the top of the list that fits and move down only with a reason.
-work_types:
-  calculation_and_data_tabulation: deepseek/deepseek-v4.1-flash-1017
-  triage_intake_classification: deepseek/deepseek-v4.1-flash-1017
-  document_extraction_and_spec_matching: nvidia/nemotron-3.5-super-vl
-  writing_summaries_reports_moderation: anthropic/claude-haiku-5.5
-  applied_domain_reasoning_beyond_documents: qwen/qwen4-max
-  independent_critique_and_cross_checking: google/gemini-4-hydrogen
-  high_stakes_expert_judgment: openai/gpt-6.2-sol   # only when escalation_to_strongest applies
+# The model for each job. A job is the kind of work an agent does, not its name.
+# An expert covering several areas gets the model of its hardest area.
+# An area the prompt adds that is not listed: pick the model whose good_at matches the work.
+assign_by_job:
+  chair: anthropic/claude-haiku-5.5
+  critic: google/gemini-4-hydrogen
+  raw material: openai/gpt-6.2-sol          # only when escalation_to_strongest holds; else qwen/qwen4-max
+  safety and regulation: openai/gpt-6.2-sol # only when escalation_to_strongest holds; else qwen/qwen4-max
+  process and equipment: qwen/qwen4-max     # nvidia/nemotron-3.5-super-vl when the work is matching equipment or specs against a documented list
+  market and pricing: qwen/qwen4-max
+  unit economics: deepseek/deepseek-v4.1-flash-1214
+  packaging, formats, standards lookup: nvidia/nemotron-3.5-super-vl
+  intake, triage, classification: deepseek/deepseek-v4.1-flash-1214
 
-# Assign the strongest tier (sol) only if ALL of these hold; name them in model_rationale.
+# Assign the strongest model (sol) only if ALL of these hold; name them in model_rationale.
 escalation_to_strongest:
   - the role makes a judgment that can block or reverse the verdict on its own (feasibility, legality, safety)
-  - the answer depends on expert knowledge that is not written in the pack
+  - the answer depends on expert knowledge that is not written in the documents
   - a mistake would be expensive (lost investment, unsafe or illegal product), not merely a weaker answer
   - qwen4-max would plausibly get it wrong, not just say it less well
 
@@ -140,31 +122,6 @@ max_agents_per_model:
   openai/gpt-6.2-sol: 2
 
 rules:
-  - critic_family_must_differ: Critic's family must not match any agent whose work it reviews
-  - default: pick the cheapest tier that fits the role's kind of work; escalate one tier only for a contested blocking issue
-  - strong_calls_budget: at most 2 strong-tier (sol) agents per input unless the input is flagged ambiguous; fewer is better
-  - cost_awareness: sol costs ~50-100x deepseek per token; qwen4-max and hydrogen cost ~20-75x. Justify every non-cheap assignment
-  - every agent gets all pack documents once, in the first message of its conversation; no agent has tools
-  - the chair and the critic read every turn of a run, so their prompts grow the largest (past 100K tokens in a long debate); weigh prompt-size surcharges for them
-  - set reasoning effort and max_tokens per role explicitly
-  - code fallback: unknown id or rule violation -> use default_mapping; model call failure -> next model in fallback chain
-
-# Known roles and their usual model. Use an entry ONLY when a role really does that job;
-# a role with a similar-sounding name in another domain is not a match. Pick everything else via work_types.
-default_mapping:
-  Intake: deepseek/deepseek-v4.1-flash-1017
-  Materials Scientist: openai/gpt-6.2-sol
-  Market Analyst: qwen/qwen4-max
-  Regulatory & Safety: openai/gpt-6.2-sol
-  Critic: google/gemini-4-hydrogen
-  Moderator: anthropic/claude-haiku-5.5
-  Process Engineer: qwen/qwen4-max
-  Equipment Planner: nvidia/nemotron-3.5-super-vl
-  Packaging & Claims: nvidia/nemotron-3.5-super-vl
-  Finance: deepseek/deepseek-v4.1-flash-1017
-  Brief Writer: anthropic/claude-haiku-5.5
-  crew_picker: deepseek/deepseek-v4.1-flash-1017
-
-fallback_chain:   # on error/timeout/schema failure, in order
-  default: [deepseek/deepseek-v4.1-flash-1017, nvidia/nemotron-3.5-super-vl]
-  strong_roles: [openai/gpt-6.2-sol, google/gemini-4-hydrogen]
+  - critic_family_must_differ: the critic's family must not match any expert it reviews
+  - the chair and the critic read every turn of a run, so their prompts grow the largest (past 100K tokens in a long debate); the jobs above already account for the price surcharges
+  - set reasoning effort and max_tokens per role explicitly; qwen4-max and nemotron need a deliberate cap

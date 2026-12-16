@@ -2,6 +2,10 @@
 "use strict";
 
 const PHASES = ["bootstrap", "intake", "screen", "debate", "verdict", "plan"];
+const DOING = {
+  bootstrap: "building the team", intake: "reading the idea", screen: "checking the hard constraints",
+  debate: "the experts are debating", verdict: "writing the verdict", plan: "drafting the production plan",
+};
 const TEXT = /\.(md|csv|txt)$/i;
 const LABEL = { valid: "Valid", valid_with_changes: "Valid with changes", not_valid: "Not valid" };
 const EFFECT = {
@@ -168,7 +172,8 @@ async function loadRuns() {
   const current = location.hash.match(/^#\/runs\/(.+)$/)?.[1];
   const ul = $("#runs");
   ul.replaceChildren(...runsCache.map((r) => h("li", {}, h("a", { href: `#/runs/${r.run_id}`, class: r.run_id === current ? "active" : null },
-    h("div", { class: "rline" }, h("b", {}, r.input_id || "—"), r.verdict ? verdictBadge(r.verdict) : badge(r.status, r.status === "running" ? r.phase : r.status)),
+    h("div", { class: "rline" }, h("b", {}, r.input_id || "—"), r.status === "running" ? badge("running", `running · ${r.phase}`)
+      : r.status === "done" && r.verdict ? verdictBadge(r.verdict) : badge(r.status, r.status)),
     h("div", { class: "rline" }, h("span", { class: "rid" }, r.run_id), h("span", { class: `dot ${r.status}` })),
   ))));
   if (!runsCache.length) ul.append(h("li", { class: "muted small" }, "No runs yet."));
@@ -466,26 +471,73 @@ function drawRun() {
   const d = runView.data;
   $("#run-title").textContent = `${d.input_id || "Run"} · ${(d.prompt || "").split("\n").find((l) => l.trim())?.replace(/^#+\s*/, "").slice(0, 80) || ""}`;
   $("#run-meta").replaceChildren(h("code", {}, d.run_id), ` · started ${fmtTime(d.created)} · source ${d.source}`);
-  $("#run-badges").replaceChildren(...[badge(d.status, d.status), verdictBadge(d.verdict, true), d.status === "failed" && resubmitButton(d.run_id)].filter(Boolean));
+  const running = d.status === "running";
+  const verdictNow = d.verdict && (running ? badge(`${d.verdict} provisional`, `Verdict so far: ${LABEL[d.verdict]}`) : verdictBadge(d.verdict, d.status === "done"));
+  $("#run-badges").replaceChildren(...[
+    badge(d.status, running ? `Running · ${d.phase}` : d.status === "done" ? "Done" : d.status, true),
+    verdictNow, d.status === "failed" && resubmitButton(d.run_id),
+  ].filter(Boolean));
 
-  const at = PHASES.indexOf(d.status === "done" ? "end" : d.phase);
-  $("#run-progress").replaceChildren(...PHASES.map((p, i) => h("div", {
-    class: `step ${d.status === "done" || i < at ? "past" : i === at ? `now ${d.status}` : ""}`,
+  const noPlan = d.verdict === "not_valid" && d.status === "done";
+  const steps = [...PHASES, "done"];
+  const at = d.status === "done" ? steps.length : steps.indexOf(d.phase);
+  $("#run-progress").replaceChildren(...steps.map((p, i) => h("div", {
+    class: `step ${p === "plan" && noPlan ? "skipped" : i < at ? "past" : i === at ? `now ${d.status}` : ""}`,
+    title: p === "plan" && noPlan ? "Skipped: an idea that is not valid gets no plan" : p === "done" ? "Every file is written" : null,
   }, p)));
+  $("#run-banner").replaceChildren(banner(d));
 
   const outs = d.outputs || {};
+  const planSkipped = d.verdict === "not_valid" && OUT.verdict in outs;
+  // A tab is "pending" while the run is still going and its file is not written yet.
   const tabs = [
     ["overview", "Overview", true], ["prompt", "Prompt", true],
-    ["verdict", "Verdict", OUT.verdict in outs], ["plan", "Plan", OUT.plan in outs],
-    ["brief", "Brief", OUT.brief in outs], ["log", `Log${outs[OUT.log] ? ` (${outs[OUT.log].length})` : ""}`, OUT.log in outs],
+    ["verdict", running && OUT.verdict in outs ? "Verdict (draft)" : "Verdict", OUT.verdict in outs],
+    ["plan", "Plan", OUT.plan in outs, planSkipped ? "No plan: an idea that is not valid gets none" : "Written when the plan phase ends"],
+    ["brief", "Brief", OUT.brief in outs, "Written last, when the run ends"],
+    ["log", `Log${outs[OUT.log] ? ` (${outs[OUT.log].length})` : ""}`, OUT.log in outs, "Written last, when the run ends"],
     ["team", "Team", d.team != null],
   ];
   if (!tabs.find(([k, , on]) => k === runView.tab && on)) runView.tab = "overview";
-  $("#tabs").replaceChildren(...tabs.map(([k, label, on]) => h("button", {
-    class: k === runView.tab ? "active" : null, disabled: !on, onclick: () => { runView.tab = k; drawRun(); },
+  $("#tabs").replaceChildren(...tabs.map(([k, label, on, why]) => h("button", {
+    class: [k === runView.tab && "active", !on && running && k !== "team" && !(k === "plan" && planSkipped) && "pending"].filter(Boolean).join(" ") || null,
+    disabled: !on, title: !on ? why : null, onclick: () => { runView.tab = k; drawRun(); },
   }, label)));
   const body = $("#tab-body");
   body.replaceChildren(TABS[runView.tab](d));
+}
+
+// What is written and what is still to come, so a verdict that appears early is not mistaken for the end.
+function banner(d) {
+  const outs = d.outputs || {};
+  const planSkipped = d.verdict === "not_valid" && OUT.verdict in outs;
+  const files = [
+    ["Verdict", OUT.verdict, "verdict"],
+    ["Plan", OUT.plan, "plan"],
+    ["Brief", OUT.brief, "brief"],
+    ["Log", OUT.log, "log"],
+  ].map(([label, file, key]) => {
+    let state = file in outs ? "ready" : planSkipped && key === "plan" ? "skipped" : d.status === "running" ? "waiting" : "missing";
+    if (state === "waiting" && key === "plan" && d.phase === "plan") state = "working";
+    const text = { ready: "written", skipped: "not needed", working: "being drafted", waiting: "to come", missing: "not written" }[state];
+    return h("li", { class: state }, h("b", {}, label), h("span", {}, text));
+  });
+  const list = h("ul", { class: "files" }, files);
+  if (d.status === "running") {
+    const early = OUT.verdict in outs;
+    return h("div", { class: "banner running" },
+      h("div", { class: "msg" }, h("span", { class: "dot running" }),
+        h("b", {}, "The run is not finished. "),
+        `Now: ${DOING[d.phase] || d.phase}. `,
+        early ? (planSkipped ? "The verdict is written; the brief and the log follow in a moment."
+          : "The verdict is already written, but the plan, the brief and the log are still to come, so treat it as a draft.") : "",
+        " This page updates itself."),
+      list);
+  }
+  if (d.status === "done") return h("div", { class: "banner done" }, h("div", { class: "msg" }, h("b", {}, "Run finished. "), "Every file is written."), list);
+  return h("div", { class: "banner failed" },
+    h("div", { class: "msg" }, h("b", {}, d.status === "failed" ? "The run failed. " : "The run was cut short. "),
+      "Files marked written come from before it stopped; they are not a finished result."), list);
 }
 
 // Resubmit: start a new run on a failed or interrupted run's inputs (POST /runs/{id}/rerun), no form.
@@ -510,12 +562,12 @@ const TABS = {
       d.error && h("div", { class: "warn" }, h("b", {}, "Error: "), d.error),
       h("div", { class: "stats" },
         stat("Status", d.status), stat("Phase", d.phase), stat("Turns", d.turns), stat("Questions", d.questions),
-        stat("Verdict", d.verdict ? LABEL[d.verdict] : null), stat("Method", d.verdict_method)),
+        stat(d.status === "running" ? "Verdict so far" : "Verdict", d.verdict ? LABEL[d.verdict] : null), stat("Method", d.verdict_method)),
       last && h("p", { class: "muted" }, `Last turn: ${last.agent} · ${last.phase} / ${last.step} · ${last.status}`),
     );
     const verdict = d.outputs?.[OUT.verdict];
     if (verdict?.reasons?.length) {
-      wrap.append(h("h2", {}, "Why"), ...verdict.reasons.map(reasonCard));
+      wrap.append(h("h2", {}, d.status === "running" ? "Why (draft)" : "Why"), ...verdict.reasons.map(reasonCard));
     }
     if (d.status === "running" && d.phase === "bootstrap") wrap.append(h("p", { class: "muted" }, "Bootstrapping the team (usually 30–90 s)…"));
     wrap.append(h("h2", {}, `Events (${d.events.length})`),
@@ -538,6 +590,7 @@ const TABS = {
     const section = (title, list, card) => list?.length ? [h("h2", {}, `${title} (${list.length})`), ...list.map(card)] : [];
     const rest = Object.fromEntries(Object.entries(v).filter(([k]) => !used.has(k)));
     return h("div", {},
+      d.status === "running" && h("div", { class: "warn" }, h("b", {}, "Draft. "), "The run is still working on the plan. This file is written again when it ends, adding any blocking issues the plan raised."),
       legend(),
       h("div", { class: "row" }, verdictBadge(v.verdict, true), h("span", { class: "muted" }, `decided by ${v.method}`), v.rounds && numChip(v.rounds)),
       section("Reasons", v.reasons, reasonCard),

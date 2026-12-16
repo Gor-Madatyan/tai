@@ -150,11 +150,10 @@ once, in the order they should speak. Put first the experts whose findings the o
 - `id` is a short snake_case slug, unique in the team.
 - `model` must be an id from the catalog's `models:` section, verbatim. Follow the catalog: \
 its per-model notes, prices and every rule in it. Decide the roles first, from what this \
-domain needs, then pick each role's model by the kind of work it does: start from the \
-cheapest model whose strengths fit and whose weaknesses and avoid_for do not apply. \
-Use a default-mapping entry only when the role really does that job; a similar name in \
-another domain is not a match. Assign the strongest tier only when the catalog's \
-escalation criteria are met, and fewer strong agents is better. The chair and the critic read \
+domain needs, then pick each role's model by the kind of work it does: take the model the \
+catalog's `assign_by_job` names for that job, unless a note on that model rules it out. \
+A similar name in another domain is not a match: go by the work. Assign the strongest \
+model only when the catalog's escalation criteria are met, and fewer strong agents is better. The chair and the critic read \
 every turn of a run, so their prompts grow the largest; their models need at least \
 MIN_CONTEXT tokens of context. In `model_rationale`, name the kind of work, why no cheaper \
 model fits, and (for the strongest tier) which escalation criteria hold.

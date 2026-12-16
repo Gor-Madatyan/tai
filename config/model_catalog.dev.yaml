@@ -1,36 +1,28 @@
 # model_catalog (dev profile): cheap models for daily development, prompt wiring and tool-call behaviour.
 # Select with AGENT_MODEL_PROFILE=dev. Same shape as model_catalog.yaml; the creator reads this file word for word.
-# Assign the chair and the critic to the Meta model and every other role to the baseline model,
+# Assign the chair and the critic to the Meta model and every expert to the baseline model,
 # so the critic stays a different family from the experts it reviews. Do not use any other model.
+# Prices and context sizes: OpenRouter /models, checked 2026-12-16.
 
 models:
-  deepseek/deepseek-v4.1-flash-1017:
+  deepseek/deepseek-v4.1-flash-1214:
     family: deepseek
-    tier: cheapest
-    price_usd_per_mtok: {input: 0.02, output: 0.20}
+    tier: cheap
+    price_usd_per_mtok: {input: 0.15, output: 0.60}
     context_tokens: 1048576
-    tools: yes
-    strict_json_schema: yes
-    good_at: [everything in dev: calculation, extraction, triage, writing, crew picking]
+    good_at: [every expert in dev: calculation, extraction, triage, writing]
 
   meta/muse-ember-1.1:
     family: meta
     tier: cheap
     price_usd_per_mtok: {input: 0.07, output: 0.35}
     context_tokens: 1048576
-    tools: yes
-    strict_json_schema: yes
     good_at: [moderation as the chair and independent review as the critic in dev]
 
-rules:
-  - dev_profile: the chair and the critic use meta/muse-ember-1.1; every other agent uses deepseek/deepseek-v4.1-flash-1017
-  - critic_family_must_differ: Critic's family must not match any expert whose work it reviews
-
-default_mapping:
-  all_roles: deepseek/deepseek-v4.1-flash-1017
+assign_by_job:
   chair: meta/muse-ember-1.1
   critic: meta/muse-ember-1.1
-  crew_picker: deepseek/deepseek-v4.1-flash-1017
+  every expert: deepseek/deepseek-v4.1-flash-1214
 
-fallback_chain:
-  default: [deepseek/deepseek-v4.1-flash-1017, meta/muse-ember-1.1]
+rules:
+  - critic_family_must_differ: the critic's family must not match any expert it reviews

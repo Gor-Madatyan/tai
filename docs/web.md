@@ -25,7 +25,7 @@ The page calls the environment "reference documents" and attachments "context fi
 
 ## A run's tabs
 
-- **Overview**: status, phase, turns, questions, verdict and method, the last turn, the verdict's reasons and the run's events.
+- **Overview**: status, phase, turns, questions, verdict ("so far" while running) and method, the last turn, the verdict's reasons and the run's events.
 - **Prompt**: the prompt, team notes and context file names the run was given.
 - **Verdict**: `verdict.json` as cards (reasons with their effect, changes needed, blocking issues, plan blocking issues, minor issues, positions), the remaining fields as a tree, the agents, and the table of every cited number.
 - **Plan**: `plan.json` as a tree.
@@ -33,7 +33,9 @@ The page calls the environment "reference documents" and attachments "context fi
 - **Log**: `agent_log.jsonl`, filtered by phase, by agent (as sender or recipient) and by text.
 - **Team**: the agents and their phases, the coverage of the team guidance, the team notes not followed, and each agent's system prompt (`GET /runs/{run_id}/roster`).
 
-A tab is greyed out until its file exists. Every number object is shown as a chip with its value and unit, coloured by kind (fact, inference, assumption, missing). Hovering it shows its id, label, source and its `how`, `why` or `what_would_resolve_it`.
+A tab is greyed out until its file exists; while the run is still going, a tab for a file still to come pulses and its tooltip says when it is written.
+
+**A run in progress is marked as unfinished.** `verdict.json` is written when the verdict phase ends, long before the plan, the brief and the log. So while `status` is `running`: the header shows "Running · <phase>" and the verdict as a dashed "Verdict so far: …" badge; a banner under the phase bar says the run is not finished, what it is doing now, and that the verdict is a draft (the Verdict tab is "Verdict (draft)" and says so); and a row of the four files shows each as written, being drafted, to come, not needed (a not-valid idea gets no plan) or, in a failed run, not written. The phase bar ends with a "done" step, and the plan step is struck through for a not-valid idea. The sidebar shows "running · <phase>" instead of the verdict until the run is done. A finished run gets a green "Run finished" banner; a failed or interrupted one a red banner saying its files are not a finished result. Every number object is shown as a chip with its value and unit, coloured by kind (fact, inference, assumption, missing). Hovering it shows its id, label, source and its `how`, `why` or `what_would_resolve_it`.
 
 ## Limits
 

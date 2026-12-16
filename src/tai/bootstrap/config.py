@@ -10,8 +10,8 @@ AGENT_TEAM_GUIDANCE   Path to the team guidance (markdown) the creator reads at 
 The catalog has no fixed schema. Code reads only the ids under `models:` (the allowlist), each
 model's optional `context_tokens` (the chair and the critic need at least 128K) and the
 optional `max_agents_per_model:` mapping (model id -> hard cap on agents using it).
-The creator gets the whole file word for word: per-model notes, rules, default mappings and
-fallback chains, so you can extend the catalog without code changes.
+The creator gets the whole file word for word: per-model notes, the model for each job
+(`assign_by_job`) and rules, so you can extend the catalog without code changes.
 
 The team guidance is markdown, also given to the creator word for word. Code reads one thing from
 it: the bullets `- **area**: ...` under the heading `## Areas every team covers`. The creator must

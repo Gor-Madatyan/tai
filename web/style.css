@@ -120,6 +120,29 @@ table.files tr.off td { opacity: .45; }
 .progress .step.past { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); color: var(--ink); border-color: transparent; }
 .progress .step.now { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .progress .step.now.failed { background: var(--not); border-color: var(--not); }
+.progress .step.now.running { animation: pulse 1.6s infinite; }
+.progress .step.skipped { border-style: dashed; text-decoration: line-through; opacity: .6; }
+.badge.provisional { border-style: dashed; opacity: .85; }
+.tabs button.pending::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%;
+  background: var(--running); animation: pulse 1.2s infinite; vertical-align: middle; }
+.banner { margin: 10px 0 0; padding: 10px 14px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--panel); }
+.banner .msg { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.banner.running { border-color: color-mix(in srgb, var(--running) 45%, transparent); background: color-mix(in srgb, var(--running) 8%, var(--panel)); }
+.banner.done { border-color: color-mix(in srgb, var(--valid) 40%, transparent); }
+.banner.failed { border-color: color-mix(in srgb, var(--not) 45%, transparent); background: color-mix(in srgb, var(--not) 8%, var(--panel)); }
+.banner .files { list-style: none; display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 0; padding: 0; }
+.banner .files li { display: inline-flex; gap: 6px; align-items: baseline; font-size: 12px; padding: 2px 10px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--muted); }
+.banner .files li b { color: var(--ink); }
+.banner .files li::before { content: "○"; }
+.banner .files li.ready { color: var(--valid); border-color: currentColor; }
+.banner .files li.ready::before { content: "✓"; }
+.banner .files li.working { color: var(--running); border-color: currentColor; }
+.banner .files li.working::before { content: "◐"; }
+.banner .files li.skipped { border-style: dashed; }
+.banner .files li.skipped::before { content: "–"; }
+.banner .files li.missing { color: var(--not); border-color: currentColor; }
+.banner .files li.missing::before { content: "✕"; }
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: 18px 0 16px; flex-wrap: wrap; }
 .tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 12px; color: var(--muted); }
 .tabs button.active { color: var(--ink); border-bottom-color: var(--accent); }

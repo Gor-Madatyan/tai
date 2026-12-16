@@ -1,5 +1,5 @@
 # model_catalog (smoke profile): plumbing tests and CI. No real analysis; assert only on schema and state machine.
-# Select with AGENT_MODEL_PROFILE=smoke. The chair and the critic use the paid Meta model; every other agent uses the free NVIDIA model.
+# Select with AGENT_MODEL_PROFILE=smoke. The chair and the critic use the paid Meta model; every expert uses the free NVIDIA model.
 
 models:
   nvidia/nemotron-3.5-super-vl:free:
@@ -7,28 +7,21 @@ models:
     tier: free
     price_usd_per_mtok: {input: 0, output: 0}
     context_tokens: 1000000
-    tools: yes
-    strict_json_schema: yes
     good_at: [plumbing tests]
+    note: reasons at length and can spend a whole output budget on reasoning and return no text; use low reasoning effort and a generous max_tokens
 
   meta/muse-ember-1.1:
     family: meta
     tier: cheap
     price_usd_per_mtok: {input: 0.07, output: 0.35}
     context_tokens: 1048576
-    tools: yes
-    strict_json_schema: yes
     good_at: [the chair and the critic in smoke]
 
-rules:
-  - smoke_profile: the chair and the critic use meta/muse-ember-1.1; every other agent uses nvidia/nemotron-3.5-super-vl:free. Do not use any other assignment.
-  - the family-independence rule is waived here.
-
-default_mapping:
-  all_roles: nvidia/nemotron-3.5-super-vl:free
+assign_by_job:
   chair: meta/muse-ember-1.1
   critic: meta/muse-ember-1.1
-  crew_picker: nvidia/nemotron-3.5-super-vl:free
+  every expert: nvidia/nemotron-3.5-super-vl:free
 
-fallback_chain:
-  default: [nvidia/nemotron-3.5-super-vl:free]
+rules:
+  - use exactly this assignment, no other.
+  - the family-independence rule is waived here.

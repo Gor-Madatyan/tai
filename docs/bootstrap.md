@@ -53,11 +53,11 @@ Code reads only these keys:
 - `models.<id>.context_tokens` gives each model's context window. The chair's and the critic's models must state one of at least 128K tokens, because they read every turn of a run.
 - `max_agents_per_model:` gives hard caps, checked in `validate_roster`.
 
-Everything else (per-model notes, `work_types`, `escalation_to_strongest`, `rules`, `default_mapping`, `fallback_chain`) is **text for the creator only**. The creator gets the whole file word for word, so you can change model guidance without changing code. It also means those rules are not enforced: `critic_family_must_differ`, `strong_calls_budget` and the "code fallback" rule are advice, not code checks.
+Everything else is **text for the creator only**: the per-model notes (`good_at`, `weak_at`, `note`, prices), `assign_by_job` (the model for each kind of work: the chair, the critic, each area of the team guidance), `escalation_to_strongest` and `rules`. The creator gets the whole file word for word, so you can change model guidance without changing code. It also means those rules are not enforced: `critic_family_must_differ` and the `assign_by_job` choices are advice, not code checks. There is no fallback chain: no code switches a role to another model after a failure.
 
 | Profile | File | Content |
 |---------|------|---------|
-| prod | [model_catalog.yaml](../config/model_catalog.yaml) | 6 models from deepseek (cheapest) to gpt-6.2-sol (strongest, capped at 2 agents) and gemini-4-hydrogen as the critic |
+| prod | [model_catalog.yaml](../config/model_catalog.yaml) | 6 models in three cost ranks: cheap (haiku-5.5 as the chair, deepseek, nemotron), mid (qwen4-max, gemini-4-hydrogen as the critic) and strongest (gpt-6.2-sol, capped at 2 agents). `assign_by_job` names one model per kind of work |
 | dev | [model_catalog.dev.yaml](../config/model_catalog.dev.yaml) | deepseek for the experts, with the paid `meta/muse-ember-1.1` as the chair and the critic |
 | smoke | [model_catalog.smoke.yaml](../config/model_catalog.smoke.yaml) | the free NVIDIA model `nvidia/nemotron-3.5-super-vl:free` for the experts, with the paid `meta/muse-ember-1.1` as the chair and the critic |
 
