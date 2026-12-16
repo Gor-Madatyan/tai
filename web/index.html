@@ -13,31 +13,29 @@
       <span class="tagline">AI team that judges product ideas</span>
     </header>
 
-    <nav class="flow" aria-label="Workflow">
-      <a id="env-card" class="flow-step" href="#/environment">
-        <span class="flow-no">1</span>
-        <span class="flow-body"><span class="flow-title">Reference documents</span>
-          <span class="flow-sub">Once, shared by every run</span>
-          <span id="env-summary" class="flow-status muted">loading…</span></span>
+    <nav class="sections" aria-label="Sections">
+      <a id="env-card" class="section-link" href="#/environment">
+        <span class="sec-icon" aria-hidden="true"><svg viewBox="0 0 20 20" width="16" height="16"><path d="M4 3h9l3 3v11H4z M13 3v3h3 M7 9h6 M7 12h6 M7 15h4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg></span>
+        <span class="sec-body"><span class="sec-title">Reference documents</span>
+          <span class="sec-sub">The company's standing material. Every run reads it.</span>
+          <span id="env-summary" class="sec-status muted">loading…</span></span>
       </a>
-      <a id="new-card" class="flow-step" href="#/new">
-        <span class="flow-no">2</span>
-        <span class="flow-body"><span class="flow-title">New run</span>
-          <span class="flow-sub">The idea, and context for it only</span>
-          <span id="new-summary" class="flow-status muted"></span></span>
+      <a id="new-card" class="section-link" href="#/new">
+        <span class="sec-icon" aria-hidden="true"><svg viewBox="0 0 20 20" width="16" height="16"><path d="M10 4v12 M4 10h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+        <span class="sec-body"><span class="sec-title">New run</span>
+          <span class="sec-sub">Submit an idea for the team to judge.</span></span>
       </a>
-      <div class="flow-step static">
-        <span class="flow-no">3</span>
-        <span class="flow-body"><span class="flow-title">Results</span>
-          <span class="flow-sub">Verdict, plan, brief, log: pick a run below</span></span>
-      </div>
     </nav>
 
-    <div class="runs-head">
-      <span class="label">Runs</span>
-      <button id="refresh-runs" class="link" title="Refresh">↻</button>
+    <div class="runs-block">
+      <div class="runs-head">
+        <span class="sec-icon" aria-hidden="true"><svg viewBox="0 0 20 20" width="16" height="16"><path d="M4 5h12 M4 10h12 M4 15h8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></span>
+        <span class="sec-body"><span class="sec-title">Runs</span>
+          <span class="sec-sub">Each run's verdict, plan, brief and log.</span></span>
+        <button id="refresh-runs" class="link" title="Refresh">↻</button>
+      </div>
+      <ul id="runs" class="runs"></ul>
     </div>
-    <ul id="runs" class="runs"></ul>
 
     <footer class="side-foot"><a href="/docs" target="_blank">API docs ↗</a></footer>
   </aside>
@@ -48,38 +46,31 @@
 
   <template id="tpl-empty">
     <section class="view home">
-      <h1>How a run works</h1>
+      <h1>tai</h1>
       <p class="muted">An AI team judges a product idea against the company's reference documents and writes a verdict, a plan
-        and a brief. There are two kinds of input, and they go in different places.</p>
-      <ol class="pipeline">
-        <li id="home-env" class="pipe-step">
-          <span class="flow-no">1</span>
-          <div><h3>Load the reference documents <span class="when">once</span></h3>
-            <p>The company's own documents: raw material, equipment, market data. Every run is judged against them, so load them
-              once, before the first run, and again only when they change or the server restarts.</p>
-            <p class="pipe-status" id="home-env-status"></p>
-            <a class="button" id="home-env-btn" href="#/environment">Load reference documents</a></div>
-        </li>
-        <li id="home-new" class="pipe-step">
-          <span class="flow-no">2</span>
-          <div><h3>Start a run with the idea <span class="when">each idea</span></h3>
-            <p>Write or load the idea to judge. Add context files only for facts about this one idea, such as a supplier quote;
-              they are not kept for other runs. Company documents do not go here.</p>
-            <a class="button" id="home-new-btn" href="#/new">New run</a></div>
-        </li>
-        <li class="pipe-step">
-          <span class="flow-no">3</span>
-          <div><h3>Read the results <span class="when">a few minutes later</span></h3>
-            <p>The team is built for the idea, debates it and writes a verdict, a plan, a brief and the log. Pick a run in the
-              sidebar.</p></div>
-        </li>
-      </ol>
+        and a brief. The page has three sections:</p>
+      <div class="home-cards">
+        <a class="home-card" href="#/environment">
+          <h3>Reference documents</h3>
+          <p>The company's standing material that every idea is judged against: raw material, equipment, market data. Manage
+            it here. It stays loaded until you replace it or the server restarts.</p>
+          <p class="home-status" id="home-env-status"></p>
+        </a>
+        <a class="home-card" href="#/new">
+          <h3>New run</h3>
+          <p>Submit one idea to judge. You can add context files with facts about that idea only, such as a supplier quote.
+            They are not kept for other runs.</p>
+        </a>
+        <div class="home-card static">
+          <h3>Runs</h3>
+          <p>Every run, listed in the sidebar. Open one to follow it and read its verdict, plan, brief, log and team.</p>
+        </div>
+      </div>
     </section>
   </template>
 
   <template id="tpl-environment">
     <section class="view">
-      <div class="eyebrow">Step 1 of 3 · once, before any run</div>
       <h1>Reference documents <span class="muted small">(the environment)</span></h1>
       <div class="compare">
         <div class="cmp here"><b>Load here</b>: the company's own documents that every idea is judged against, such as raw
@@ -113,17 +104,16 @@
         <div class="result" id="env-result"></div>
       </form>
       <div class="next" id="env-next" hidden>
-        <div><b>Reference documents loaded.</b> <span class="muted">Next: start a run with the idea to judge.</span></div>
-        <a class="button primary" href="#/new">Step 2: New run →</a>
+        <div><b>Reference documents loaded.</b> <span class="muted">Runs started from now on read them.</span></div>
+        <a class="button primary" href="#/new">New run →</a>
       </div>
     </section>
   </template>
 
   <template id="tpl-new">
     <section class="view">
-      <div class="eyebrow">Step 2 of 3 · once per idea</div>
       <h1>New run</h1>
-      <p class="muted">A run calls paid or rate-limited models through OpenRouter and takes several minutes.</p>
+      <p class="muted">Submit one idea for the team to judge. A run calls paid or rate-limited models through OpenRouter and takes several minutes.</p>
       <form id="run-form" class="form">
         <div class="env-line" id="env-line"></div>
 

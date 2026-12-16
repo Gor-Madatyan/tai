@@ -156,13 +156,10 @@ async function loadEnvSummary() {
     env = await api("GET", "/environment");
     box.replaceChildren(h("span", { class: "ok" }, "● "), h("b", {}, env.name), ` · ${nFiles(env.paths.length)} loaded`);
   } catch (e) {
-    box.replaceChildren(h("span", { class: "none" }, "● "), e.status === 404 ? "Not loaded yet: start here" : e.message);
+    box.replaceChildren(h("span", { class: "none" }, "● "), e.status === 404 ? "None loaded: runs need them" : e.message);
   }
   envState = env;
-  $("#env-card").classList.toggle("done", !!env);
-  $("#env-card").classList.toggle("todo", !env);
-  $("#new-card").classList.toggle("locked", !env);
-  $("#new-summary").textContent = env ? "" : "Load the reference documents first";
+  $("#env-card").classList.toggle("missing", !env);
   return env;
 }
 
@@ -191,6 +188,8 @@ function mount(id) {
 async function route() {
   clearTimeout(timer);
   const hash = location.hash;
+  $("#env-card").classList.toggle("active", hash === "#/environment");
+  $("#new-card").classList.toggle("active", hash === "#/new");
   let m;
   if (hash === "#/environment") viewEnvironment();
   else if (hash === "#/new") viewNew();
@@ -199,20 +198,15 @@ async function route() {
   loadRuns();
 }
 
-// Home: the workflow, with where the user stands
+// Home: what each section does
 
 async function viewHome() {
   mount("tpl-empty");
   const env = await loadEnvSummary();
-  if (!$("#home-env")) return;
-  $("#home-env").classList.add(env ? "done" : "current");
-  $("#home-new").classList.add(env ? "current" : "locked");
+  if (!$("#home-env-status")) return;
   $("#home-env-status").replaceChildren(...(env
-    ? [h("span", { class: "ok" }, "✓ Loaded: "), h("b", {}, env.name), ` · ${nFiles(env.paths.length)}`]
-    : [h("span", { class: "none" }, "● Not loaded yet. "), "Runs cannot start until it is."]));
-  $("#home-env-btn").textContent = env ? "Replace the reference documents" : "Load reference documents";
-  $("#home-env-btn").classList.toggle("primary", !env);
-  $("#home-new-btn").classList.toggle("primary", !!env);
+    ? [h("span", { class: "ok" }, "● Loaded: "), h("b", {}, env.name), ` · ${nFiles(env.paths.length)}`]
+    : [h("span", { class: "none" }, "● None loaded. "), "Load them before starting a run."]));
 }
 
 // Environment
@@ -283,14 +277,14 @@ async function viewNew() {
   if (!$("#env-line")) return;
   $("#env-line").className = `env-line ${env ? "ok" : "missing"}`;
   $("#env-line").replaceChildren(...(env
-    ? [h("span", { class: "flow-no small done" }, "✓"), h("div", {}, h("b", {}, "Step 1 done. "), "This run reads the reference documents ",
-        h("b", {}, env.name), ` (${nFiles(env.paths.length)}), like every run.`), h("a", { href: "#/environment", class: "button small" }, "Change")]
-    : [h("span", { class: "flow-no small" }, "!"), h("div", {}, h("b", {}, "Load the reference documents first. "),
-        "Every run is judged against them, and a run cannot start without them. Load them once; do not add them here as context."),
-        h("a", { href: "#/environment", class: "button primary small" }, "Go to step 1")]));
+    ? [h("div", {}, "This run reads the reference documents ", h("b", {}, env.name), ` (${nFiles(env.paths.length)}), as every run does.`),
+        h("a", { href: "#/environment", class: "button small" }, "Manage")]
+    : [h("div", {}, h("b", {}, "No reference documents are loaded. "),
+        "Every run is judged against them, so load them before starting. They are managed on their own page, not added here as context."),
+        h("a", { href: "#/environment", class: "button primary small" }, "Load reference documents")]));
   const startBtn = form.querySelector("button[type=submit]");
   startBtn.disabled = !env;
-  $("#start-hint").textContent = env ? "" : "Load the reference documents (step 1) to start a run.";
+  $("#start-hint").textContent = env ? "" : "Load the reference documents to start a run.";
   const attachments = new Map();
   // name -> text. A file from a folder keeps its path under the folder (quotes/2026/q1.csv).
   const drawAtt = () => {
