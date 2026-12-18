@@ -55,4 +55,5 @@
 | **run dir** | Where a run writes its four files. Dev: `outputs/dev/<run_id>/`, with `roster.json`, `state.json` and `turns.jsonl` (and `input.json` for a server run). Deliverable: `outputs/<input_id>/`, with those three in `trace/`; all of `outputs/` is gitignored. |
 | **turn journal** | `turns.jsonl`: one `TurnRecord` per finished turn, appended as the run goes, so a failed turn can be read before `state.json` exists. |
 | **no-text cut-off** | A reply cut off at `max_tokens` with no answer text: the model spent the whole budget reasoning. Retried with double the budget, one reasoning effort level lower (or a reasoning cap at low) and a note; the end of its reasoning is kept in `TurnRecord.cut_off_reasoning`. |
+| **rejection note** | On a retry from the clean messages (after a cut-off or a broken reply), the problems of the turn's last rejected attempt, added to the turn message so the retry does not repeat them. |
 | **resubmit** | `POST /runs/{run_id}/rerun`, or the web interface's Resubmit button: a new run on a failed or interrupted run's `input.json`, against the environment loaded now. |

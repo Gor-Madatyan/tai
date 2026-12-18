@@ -1,6 +1,6 @@
 # Handoff
 
-Status as of **16.12.2026**, deadline **16.12.2026**. This is the starting point for whoever works on the system next, a person or a new session. Read [CLAUDE.md](../CLAUDE.md) first: its hard rules apply to everything below.
+Status as of **18.12.2026**, deadline **16.12.2026**. This is the starting point for whoever works on the system next, a person or a new session. Read [CLAUDE.md](../CLAUDE.md) first: its hard rules apply to everything below.
 
 - How the system works: [docs/README.md](README.md).
 - What the runs showed: [runs.md](runs.md).
@@ -8,7 +8,7 @@ Status as of **16.12.2026**, deadline **16.12.2026**. This is the starting point
 
 ## Where we are
 
-**The engine works end to end and passes 84 offline tests (`uv run pytest`). No deliverable exists yet**: the four files per idea in `outputs/<input_id>/` are still to be generated and committed.
+**The engine works end to end and passes 86 offline tests (`uv run pytest`). No deliverable exists yet**: the four files per idea in `outputs/<input_id>/` are still to be generated and committed.
 
 - **Interface.** The environment is pushed once (`PUT /environment`). The manager's prompt, team notes and attachments come with each run (`POST /runs`). There is no team configuration file: the guided `pack.yaml` was removed on 16.12, and its content survives as general optional notes in [team_notes/general.md](../team_notes/general.md) (renamed from `bentonite.md` on 16.12: general notes for picking any team, with no fixed ids).
 - **Team.** Every run bootstraps its own team. Code fixes only the size (4–7), the chair and the critic, and the areas of [config/team_guidance.md](../config/team_guidance.md) that must be covered. `ROSTER_CONTRACT` is `2026-12-15.sales-volume`.
@@ -17,9 +17,17 @@ Status as of **16.12.2026**, deadline **16.12.2026**. This is the starting point
 
 ### Commit state
 
-`main` holds everything up to and including the domain-pack removal, the docs clean-up, the web interface with resubmitting a failed run, and the clearer sections of the web interface. It also holds removable reference documents (`PATCH`/`DELETE /environment` and the editable list) and the context-file list clean-up, the Docker files and scripts, and the lower-effort cut-off retry with the turn journal and the creator's method rule. The user asks before every commit, so ask before committing.
+`main` holds everything up to and including the domain-pack removal, the docs clean-up, the web interface with resubmitting a failed run, and the clearer sections of the web interface. It also holds removable reference documents (`PATCH`/`DELETE /environment` and the editable list) and the context-file list clean-up, the Docker files and scripts, and the lower-effort cut-off retry with the turn journal and the creator's method rule. It also holds the P01 plan fix of 18.12 (below). The user asks before every commit, so ask before committing.
 
-## Latest changes (16.12)
+## Latest changes (18.12)
+
+- **P01's plan stage failed twice; fixed.** Two dev runs of P01 (`20261218-114738-…` and `20261218-121433-p01-face-clay-mask-md`) reached the plan and failed there with "no section from [planner]; no plan written". In each, one planner's `drafts` turn failed all three attempts: attempt 1 rejected, attempt 2 cut off at `max_tokens`, attempt 3 rejected again for the same mistakes. Cause: the retry after a cut-off started again from the clean messages, so attempt 3 never saw attempt 1's problems. The mistakes themselves were clear slips: `market_pricing` listed per-100 g prices and per-application costs worked out from the data's pack prices (inferences) as `competitor_prices`, and `process_equipment` wrote `data_id`s such as `'EQ-0006 / EQ-0002'` and `'not listed'` and copied 34 ledger numbers into `numbers`. Changes:
+  - A retry from the clean messages (after a cut-off or a broken reply) carries the last rejection's problems as a note in the turn message ([turn-layer.md](turn-layer.md#retries)).
+  - `normalize_message` fixes the three slips instead of spending a retry: a derived competitor price is replaced by the data's prices it rests on (assumptions and missing numbers dropped), an equipment `data_id` not in the data keeps its first listed row id or becomes null, and an unchanged copy of a ledger number is dropped from `numbers` ([checks.md](checks.md#slips-fixed-in-code)). New helper `money.is_price`.
+  - Checked offline: replaying the real rejected replies of both failed turns through the new checks leaves only wording or `soft:` problems on each final attempt, which is accepted. Two new tests (86 in all). Not yet checked on a real run. Details: [history/1812.md](history/1812.md).
+  - The error lines of those runs lack the `(effort …)` suffix added on 16.12, so they ran on older code (probably a Docker image built before it): rebuild with `scripts/run.sh --build` before the rerun.
+
+## Earlier changes (16.12)
 
 - **Team notes are general, not a bentonite roster.** `team_notes/bentonite.md` dictated exactly seven agents with fixed ids, phases, primary files and plan owners. It is replaced by [team_notes/general.md](../team_notes/general.md): notes that help the creator pick any team (size it to the idea, one job per expert, sources chosen by content, builders speak after the experts whose figures they use, only stoppers in the screen, one owner per plan field, what the data is like). No expert or id is named. Paths, docs, README, CLAUDE.md and script help updated; [REPORT.md](../REPORT.md) too. **Checked with one real bootstrap (16.12, dev profile, prompt P02, `--team-notes @team_notes/general.md`, bootstrap only, no run):** it passed on the first attempt. Seven agents (chair, critic, five experts: `raw_material`, `process_equipment`, `safety_regulation`, `market_pricing`, `unit_economics`); every area of the guidance covered by one expert; safety and regulation separate from market and pricing; screen = raw material and safety and regulation, debate = all five, with unit economics last; every plan field has one owner; every named file exists; each system prompt gives a method (numbered checks citing rows) instead of restating the shared rules; `team_notes_not_followed` empty. The cost of that call was not measured. The full run with these notes is still to do. Code and `ROSTER_CONTRACT` unchanged.
 - **One-page report.** New [REPORT.md](../REPORT.md) at the repo root: the design as it is now, what worked, what did not (P02's wrong screen fail, the no-text cut-offs, 10–20 blocking issues, the unchallenged P06 payback) and the cost per run. The cost line is the user's figure: about $0.17 for a large successful dev run (about 70 turns); prod not tested, so no prod cost is quoted. Keep it to one page and in step with [runs.md](runs.md) and this page.
@@ -83,7 +91,9 @@ In order. Every real run needs the user's approval.
 5. Before delivery, check that `GET /environment` lists no input file and that `data/` is not committed.
 6. If time allows: optimizations 1–3 below.
 7. **Check the cut-off retry and the prompt changes on a real run** (dev): that a no-text cut-off now answers on its retry, what `cut_off_reasoning` shows the model was stuck on, that the creator's system prompts carry a method, and whether openings with at most five issues still catch the blockers.
-8. **Model selection.** The user will revisit how models are chosen per profile. Nemotron replaced the Meta model as a straight swap (16.12); its strengths in the prod catalog are carried over from Ember, not checked.
+8. **Rerun P01 on dev** with the 18.12 fix (after rebuilding the Docker image) and check that the plan is written and what `TurnRecord.adjusted` shows for the planners.
+9. **One lost plan section still loses the whole plan** (`plan: no section from …`). Decide whether the plan should be written with that planner's fields marked missing and a data-gap issue instead.
+10. **Model selection.** The user will revisit how models are chosen per profile. Nemotron replaced the Meta model as a straight swap (16.12); its strengths in the prod catalog are carried over from Ember, not checked.
 
 ## Checks after every run
 

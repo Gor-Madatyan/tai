@@ -34,7 +34,7 @@ from tai.orchestrator.phases import (
     PhaseSettings,
     VerdictLabel,
 )
-from tai.run.money import MONEY_CHAIN, unit_problems
+from tai.run.money import MONEY_CHAIN, is_price, unit_problems
 from tai.run.lint import SOFT, WORDING, hedge_problems, id_problems, lint, names_id, quantity_problems, word_problems
 from tai.orchestrator.phases import PLAN_FIELDS
 from tai.run.schema import (
@@ -76,6 +76,8 @@ _PER_PERIOD = re.compile(
 # A figure the manager gives as a ceiling on spending: a CAPEX estimate must not rest on it.
 _BUDGET_LABEL = re.compile(r"budget|limit|ceiling|maximum|\bmax\b|up to", re.IGNORECASE)
 _NUMBER_REF = re.compile(r"\b(?:t\d{3}\.)?n\d+\b")
+# A number id in a `source`, with a letter suffix models give a second value (`t011.n14b`, `n8b`).
+_SOURCE_REF = re.compile(r"(?<![\w.])(?:t\d{3}\.)?n\d+[a-z]?\b")
 # A file name in a title: a snake_case stem or a document extension.
 _FILE_NAME = re.compile(r"\b[A-Za-z0-9]+_[\w-]+|\.(?:md|csv|txt|json|ya?ml|pdf|docx?)\b", re.IGNORECASE)
 
@@ -402,6 +404,18 @@ class RunState(BaseModel):
         `apply_turn`."""
         changes: list[str] = []
         role = agent_role(agent)
+        # A ledger number copied into `numbers` unchanged is a citation, not a new number: drop the
+        # copy (P01, 18.12: a planner re-listed 34 ledger numbers and lost an attempt).
+        if "numbers" in msg:
+            kept = []
+            for n in msg["numbers"]:
+                old = self.numbers.get(n["id"])
+                if old is not None and old.kind == n["kind"] and old.value == n["value"] \
+                        and old.unit.strip().casefold() == n["unit"].strip().casefold():
+                    changes.append(f"number {n['id']}: a copy of the ledger number; dropped from `numbers` (it is cited as it is)")
+                else:
+                    kept.append(n)
+            msg["numbers"] = kept
         for n in msg.get("numbers", []):
             # One spelling of a rate in the outputs: 't/year', not 't per year' next to 'h/year'.
             if (unit := re.sub(r"\s+per\s+", "/", n["unit"].strip())) != n["unit"].strip():
@@ -465,11 +479,67 @@ class RunState(BaseModel):
                 if issue and issue.phase != PhaseId.PLAN and u["status"] != issue.status:
                     changes.append(f"issue_updates {issue.id}: `{u['status']}` -> a note (issues from before the plan are settled)")
                     u["status"] = issue.status
+            if isinstance(section := msg.get("section"), dict):
+                changes += self._normalize_section(section, msg, rules)
         mod = msg.get("moderation")
         if mod is not None and mod["next"]["action"] == "call_critic" and not rules.can_call_critic:
             mod["next"] = {"action": "continue", "agent": None}
             changes.append("moderation.next: `call_critic` -> `continue` (the critic cannot be called now)")
         return changes
+
+    def _normalize_section(self, section: dict[str, Any], msg: dict[str, Any], rules: TurnRules) -> list[str]:
+        """Plan-section slips (P01, 18.12, where each cost a planner its section and the run its plan):
+        - `competitor_prices` citing a number worked out from prices (a price per 100 g, a cost per
+          application) cites the data's prices it was worked out from; an assumption or a missing
+          number there is dropped (the field lists prices read from the data, nothing else);
+        - an equipment `data_id` that is not in the data: one naming several row ids
+          ('EQ-0006 / EQ-0002', 'EQ-0013 to EQ-0021') keeps the first the data lists; one naming
+          none ('not listed', 'external') becomes null."""
+        changes: list[str] = []
+        own = {n["id"]: n for n in msg.get("numbers", [])}
+        if (prices := section.get("competitor_prices")) is not None and prices.get("number_ids"):
+            ids: list[str] = []
+            for i in prices["number_ids"]:
+                n = self._number(i, own)
+                if n is None or n["kind"] == "fact":
+                    ids.append(i)  # an unknown id is the checks' to report
+                    continue
+                facts = self._price_facts(i, own) if n["kind"] == "inference" else []
+                ids += facts
+                changes.append(
+                    f"section.competitor_prices: {i} ({n['kind']}) is not a price read from the data; "
+                    + (f"cited as the prices it rests on, {', '.join(facts)}" if facts else "dropped")
+                )
+            ids = list(dict.fromkeys(ids))
+            if ids != prices["number_ids"]:
+                prices["number_ids"] = ids
+        if rules.files:
+            for k, eq in enumerate(section.get("equipment") or []):
+                data_id = (eq.get("data_id") or "").strip()
+                if not data_id or any(data_id in text for text in rules.files.values()):
+                    continue
+                listed = [x for x in dict.fromkeys(_ROW_ID.findall(data_id)) if any(x in t for t in rules.files.values())]
+                eq["data_id"] = listed[0] if listed else None
+                changes.append(f"section.equipment[{k}].data_id {data_id!r} -> {eq['data_id']!r}")
+        return changes
+
+    def _price_facts(self, ref: str, own: dict[str, dict[str, Any]], depth: int = 0) -> list[str]:
+        """The competitor prices read from the data that number `ref` is worked out from, following
+        the number ids its `source` names (a bare `n14b` is a number of the same turn)."""
+        n = self._number(ref, own)
+        if n is None:
+            return []
+        if n["kind"] == "fact":
+            from_data = not n["source"].startswith(PROMPT_SOURCE) and "attachments/" not in n["source"]
+            return [ref] if from_data and is_price(n["unit"]) else []
+        if n["kind"] != "inference" or depth >= 3:
+            return []
+        prefix = "" if ref in own or "." not in ref else ref.split(".", 1)[0] + "."
+        out: list[str] = []
+        for r in _SOURCE_REF.findall(n["source"]):
+            full = r if "." in r else prefix + r
+            out += self._price_facts(self.current(full) if full in self.numbers else full, own, depth + 1)
+        return out
 
     @staticmethod
     def _fact_source(source: str, files: dict[str, str]) -> str:

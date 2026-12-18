@@ -12,7 +12,9 @@ reasoning capped at half the budget, and its turn message says that the last att
 before answering. The end of the reasoning text is kept in `TurnRecord.cut_off_reasoning`. An empty reply, a reply that is not valid JSON (a broken
 completion: the schema is enforced, so a model that understood the task returns JSON) and a call
 that gets no reply within REQUEST_TIMEOUT are retried fresh. A reply that fails a check is sent
-back with the problems. Before the checks, `state.normalize_message` fixes slips whose intent is
+back with the problems. A fresh retry never resends a rejected reply, but its turn message keeps
+the problems of the last rejected attempt as a note, so a cut-off or a broken reply between two
+attempts does not lose them. Before the checks, `state.normalize_message` fixes slips whose intent is
 clear (they are listed in `TurnRecord.adjusted`) instead of spending a retry on them. On the last
 attempt, a reply whose only problems are wording or soft problems (tai.run.lint) is accepted and the
 problems are kept in `TurnRecord.warnings`: a wording slip should not fail a chair turn, and with
@@ -72,6 +74,7 @@ CUT_OFF_NOTE = (
     "out in a few steps as `missing` (or a labelled `assumption`), and keep to the points that "
     "matter most."
 )
+REJECTED_NOTE = "Your earlier attempt on this turn was rejected. Avoid these problems:"
 # Wall-clock limit per model call, in seconds (TAI_TURN_TIMEOUT overrides it). The longest healthy
 # turn so far took 35 s; a call that has not answered after 3 minutes is stuck upstream.
 REQUEST_TIMEOUT = 180.0
@@ -147,6 +150,19 @@ async def run_turn(
     )
     base = chat_messages(pack, state, agent, pool) + [Message.user(text)]
     messages = base
+    rejected: list[str] = []  # the problems of the last rejected attempt, kept across fresh retries
+
+    def fresh(cut_off: bool = False) -> list[Message]:
+        """The clean messages again (no rejected reply in them), with the notes the retry needs:
+        that the last attempt ran out reasoning, and the problems of the last rejected attempt, which
+        a fresh retry would otherwise lose (P01, 18.12: a cut-off between two rejections dropped the
+        feedback, and the third attempt repeated the first's mistakes)."""
+        notes = ([CUT_OFF_NOTE] if cut_off else []) + (
+            [REJECTED_NOTE + "\n" + "\n".join(f"- {p}" for p in rejected)] if rejected else []
+        )
+        if not notes:
+            return base
+        return base[:-1] + [Message.user(text + "\n\n## Note\n" + "\n\n".join(notes))]
 
     chat = provider.chat_model(agent.model)
     # The floor applies here too, so rosters saved before a floor was raised still get it.
@@ -194,7 +210,6 @@ async def run_turn(
             record.errors.append(f"attempt {attempt}: cut off at max_tokens={budget} ({how}){note}")
             log.warning("t%03d %s attempt %d cut off at max_tokens=%d (%s)%s", record.n, agent_id, attempt, budget, how, note)
             budget = min(budget * 2, MAX_MAX_TOKENS)  # the agent's budget was too small for this turn
-            messages = base
             if empty:
                 if resp.reasoning:
                     record.cut_off_reasoning.append(resp.reasoning[-REASONING_KEEP_CHARS:])
@@ -204,7 +219,7 @@ async def run_turn(
                     effort = LOWER_EFFORT[effort]
                 else:
                     reasoning_cap = budget // 2
-                messages = base[:-1] + [Message.user(text + "\n\n## Note\n" + CUT_OFF_NOTE)]
+            messages = fresh(cut_off=empty)
             continue
         try:
             data = json.loads(resp.content)
@@ -214,7 +229,7 @@ async def run_turn(
             record.errors.append(f"attempt {attempt}: broken reply, not valid JSON (finish_reason={resp.finish_reason}): {e}")
             record.rejected.append(resp.content[:REJECTED_KEEP_CHARS])
             log.warning("t%03d %s attempt %d: broken reply (finish_reason=%s): %s", record.n, agent_id, attempt, resp.finish_reason, e)
-            messages = base
+            messages = fresh()
             continue
         msg, adjusted, problems = _check(data, model_cls, state, agent_id, roster_ids, rules)
         if problems and attempt == MAX_ATTEMPTS and msg is not None and all(is_soft(p) for p in problems):
@@ -235,6 +250,7 @@ async def run_turn(
         record.errors.append(f"attempt {attempt}: " + "; ".join(problems))
         record.rejected.append(resp.content[:REJECTED_KEEP_CHARS])
         log.warning("t%03d %s attempt %d rejected: %s", record.n, agent_id, attempt, problems)
+        rejected = problems
         # A temporary copy: the pool itself never sees a rejected reply.
         messages = base + [
             Message.assistant(resp.content),

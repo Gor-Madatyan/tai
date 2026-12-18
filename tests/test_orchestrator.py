@@ -1092,6 +1092,34 @@ def test_no_text_cut_off_is_retried_at_a_lower_effort_with_a_note(tmp_path):
     assert len(t1.cut_off_reasoning) == 2 and t1.cut_off_reasoning[0].endswith("Going round in circles.")
 
 
+def test_a_fresh_retry_keeps_the_last_rejection(tmp_path):
+    """Run 20261218-121433 (P01): attempt 1 was rejected, attempt 2 was cut off and retried from the
+    clean messages, so attempt 3 never saw the problems and repeated them. A fresh retry carries the
+    last rejection's problems as a note (without the rejected reply, which made attempt 2 too long)."""
+    calls = {"n": 0}
+
+    def scenario(phase, step, agent, user, r):
+        if step != "normalize":
+            return None
+        calls["n"] += 1
+        if calls["n"] == 1:
+            r["numbers"] = [{**number("n1", 1.0), "source": ""}]
+            return None
+        if calls["n"] == 2:
+            return CUT_OFF
+        return None
+
+    state, provider = run(scenario, tmp_path)
+    intake = [c for c in provider.rec.calls if c.step == "normalize"]
+    assert len(intake) == 3 and intake[1].retry and not intake[2].retry
+    note = intake[2].messages[-1][1]
+    assert "was rejected. Avoid these problems" in note and "has an empty source" in note
+    assert "spent its whole output budget reasoning" in note
+    assert all("Avoid these problems" not in m for _, m in intake[2].messages[:-1])
+    [t1] = [t for t in state.turns if t.n == 1]
+    assert t1.status == "ok"
+
+
 def test_every_finished_turn_is_appended_to_the_journal(tmp_path):
     """The state is saved only when the run ends; turns.jsonl lets a failed turn be read before that."""
     state, _ = run(lambda *a: None, tmp_path)
@@ -1489,6 +1517,50 @@ def test_claims_are_typed_and_prices_have_an_honest_gap():
     msg = {"section": {"claims": {"allowed_claims": [{"claim": "CONDITIONAL: white clay (t001.n1)", "condition": None, "number_ids": []}], "claims_to_avoid": []}}}
     errors = " ".join(state.check_message(msg, "market_pricing", ids, TurnRules()))
     assert "allowed_claims[0].claim uses the verdict word" in errors and "'t001.n1'" in errors
+
+
+def test_plan_section_slips_are_fixed_before_the_checks():
+    """Run 20261218 (P01): two planners lost their sections, and the run its plan, on slips whose
+    intent was clear: per-100 g prices worked out from the data's pack prices listed as competitor
+    prices, data ids like 'EQ-0006 / EQ-0002' or 'not listed', and ledger numbers copied into `numbers`."""
+    ids = {a.id for a in ROSTER.agents}
+    state = RunState(run_id="t", pack_id="p", idea="x", idea_source="text")
+
+    def put(id, value, unit, kind, source, turn=11):
+        state.numbers[id] = LedgerNumber(id=id, label=id, value=value, unit=unit, kind=kind, source=source,
+                                         explanation="" if kind == "fact" else "why", by_agent="market_pricing", turn=turn)
+
+    put("t011.n14", 50.0, "RUB/pack", "fact", "data/market.csv, row 'Brand A'")
+    put("t011.n14b", 100.0, "RUB/pack", "fact", "data/market.csv, row 'Brand A'")
+    put("t011.n15", 10.0, "RUB/100 g", "inference", "t011.n14, n14b")
+    put("t011.n16", 500.0, "g", "fact", "data/market.csv, row 'Brand A'")
+    put("t011.n17", 65.0, "applications/pack", "inference", "t011.n16")
+    put("t011.n18", 80.0, "RUB/USD", "assumption", "general industry knowledge")
+    put("t011.n19", 300.0, "RUB/pack", "fact", "prompt, price section")
+    put("t011.n20", 1.5, "RUB/g", "inference", "t011.n19")
+    files = {"data/market.csv": "id,name\nEQ-0006,Mill\nEQ-0002,Mill\n"}
+    rules = TurnRules(phase=PhaseId.PLAN, turn=60, files=files)
+    msg = {
+        "numbers": [{**number("t011.n14", 50.0), "unit": "RUB/pack", "kind": "fact"},
+                    {**number("t011.n16", 250.0), "unit": "g"}],
+        "section": {
+            "competitor_prices": {"number_ids": ["t011.n15", "t011.n14", "t011.n17", "t011.n18", "t011.n20"], "gap": None},
+            "equipment": [
+                {"name": "Mill", "data_id": "EQ-0006 / EQ-0002", "number_id": "t011.n14"},
+                {"name": "Dryer", "data_id": "not listed", "number_id": "t011.n14"},
+                {"name": "Mill", "data_id": "EQ-0002", "number_id": "t011.n14"},
+            ],
+        },
+    }
+    changes = state.normalize_message(msg, "market_pricing", ids, rules)
+    # The inference cites the data's prices it rests on; a prompt price, a count and an assumption are not competitor prices.
+    assert msg["section"]["competitor_prices"]["number_ids"] == ["t011.n14", "t011.n14b"]
+    assert [e["data_id"] for e in msg["section"]["equipment"]] == ["EQ-0006", None, "EQ-0002"]
+    # An unchanged copy of a ledger number is dropped; a changed one stays, for the checks to report.
+    assert [n["id"] for n in msg["numbers"]] == ["t011.n16"]
+    assert len(changes) == 1 + 4 + 2
+    errors = state.check_message(msg, "market_pricing", ids, rules)
+    assert any("already a ledger id" in e for e in errors) and not any("not facts" in e or "not in the data" in e for e in errors)
 
 
 def test_an_assumed_money_figure_needs_its_basis():

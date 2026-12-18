@@ -2,9 +2,18 @@
 
 All runs are dev runs under `outputs/dev/` (`outputs/` is gitignored). Each directory holds the four outputs (no `plan.json` after a screen fail), `roster.json` and `state.json`. **No deliverable run exists yet.**
 
-Every run used the free **smoke** profile: agents on `meta/muse-ember-1.1:free` (since 16.12 the free Meta model is gone: see the [handoff](handoff.md) for the current models; no run has used them yet), with `deepseek/deepseek-v4.1-flash-1017` as the creator. The paid dev and prod profiles have not been run with the current code. Results from before the environment split (13.12 evening) are a baseline only, because every agent could see the sample answer key.
+Every run up to 16.12 used the free **smoke** profile: agents on `meta/muse-ember-1.1:free` (since 16.12 the free Meta model is gone: see the [handoff](handoff.md) for the current models; no run has used them yet), with `deepseek/deepseek-v4.1-flash-1017` as the creator. The paid dev and prod profiles have not been run with the current code. Results from before the environment split (13.12 evening) are a baseline only, because every agent could see the sample answer key.
 
 The analysis of each run, and the fixes it led to, are in [history/](history/README.md). Bench folders are named by date and letter (`bench-1512c` is the third bench of 15.12).
+
+## Dev runs (18.12)
+
+From the local web server on the dev profile, on code older than 16.12's cut-off change (see [history/1812.md](history/1812.md)).
+
+| Run | Input | Result |
+|---|---|---|
+| `20261218-114738-p01-face-clay-mask-md` | P01 face clay mask | **Failed in the plan**: `process_equipment`'s section rejected three times; verdict `valid_with_changes` written, no `plan.json`. Fixed 18.12, not yet rerun. |
+| `20261218-121433-p01-face-clay-mask-md` | P01 face clay mask | **Failed in the plan**: `market_pricing`'s section rejected three times (57 turns); verdict `valid_with_changes` written, no `plan.json`. Fixed 18.12, not yet rerun. |
 
 ## Latest runs, current code (15.12)
 

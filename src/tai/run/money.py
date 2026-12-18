@@ -46,6 +46,19 @@ def money_unit(unit: str) -> MoneyUnit | None:
     return MoneyUnit(currency, _singular(per))
 
 
+# Currencies a price unit may start with, as `money_unit` gives them (`thousand USD` -> its last word).
+_CURRENCIES = {
+    "usd", "eur", "rub", "amd", "gel", "kzt", "gbp", "cny", "uah", "byn", "try", "inr", "aed", "chf", "jpy",
+    "azn", "uzs", "kgs", "$", "€", "£", "₽", "֏", "¥", "dollar", "euro", "rouble", "ruble", "dram",
+}
+
+
+def is_price(unit: str) -> bool:
+    """`RUB/pack`, `USD/100 g` -> True; `applications/pack`, `kWh/t`, `ratio` -> False."""
+    mu = money_unit(unit)
+    return mu is not None and _singular(mu.currency.split()[-1]) in _CURRENCIES
+
+
 def currency(unit: str) -> str:
     """The currency of a money amount (`USD`, `thousand USD` stays as it is)."""
     return _norm(unit)

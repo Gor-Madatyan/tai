@@ -23,6 +23,9 @@ Every reply goes through the same checks before it touches the run state. Code: 
 - A unit written `X per Y` becomes `X/Y`.
 - A `missing` number's explanation loses a leading "Data missing —" (the raw-material document heads its gaps that way and models copy it). A screen check's `evidence` loses "data missing —" wherever it stands, since the evidence becomes an issue's detail.
 - A citation of a corrected number (`replaces`) cites its correction (`RunState.current`).
+- A ledger number copied into `numbers` unchanged (same kind, value and unit) is dropped from `numbers`: the reply cites it as it is. A copy that differs stays, and the checks reject it.
+- In a plan section, `competitor_prices` that cites an inference (a price per 100 g, a cost per application) cites instead the competitor prices read from the data that the inference rests on, found by following the number ids in its `source` (up to three steps; a bare `n14b` is a number of the same turn). A price here is a `fact` from a document (not the prompt or an attachment) in a currency per unit (`RUB/pack`, `USD/100 g`). An inference that rests on no such price, an assumption and a missing number are dropped from the list.
+- In a plan section, an equipment `data_id` that is not in the documents keeps the first row id it names that the documents list (`'EQ-0006 / EQ-0002'` → `EQ-0006`, `'EQ-0013 to EQ-0021'` → `EQ-0013`), or becomes null when it names none (`'not listed'`, `'external, supplied separately'`).
 
 An update that keeps an issue's current status is not a slip and not an error: it is applied as a `note` event in the issue's history.
 

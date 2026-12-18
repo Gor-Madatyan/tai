@@ -125,11 +125,13 @@ The turn layer still retries; the plan to remove retries is archived in [history
 | `InferenceAuthError` | Raised at once; it ends the run |
 | Other `InferenceError` (after the provider's own 3 HTTP retries), including an error in a 200 body | Same messages, same budget |
 | No reply within the deadline (`REQUEST_TIMEOUT`, 180 s; `TAI_TURN_TIMEOUT` overrides it) | Same messages, same budget |
-| Cut off (`finish_reason == "length"`) with some text | Base messages, budget doubled (capped at 32 000) |
+| Cut off (`finish_reason == "length"`) with some text | Base messages (with the rejection note, below), budget doubled (capped at 32 000) |
 | Cut off with no text at all (the whole budget went on reasoning; the provider returns it as an empty cut-off reply, not an error) | Budget doubled, and the model reasons less: one effort level lower (high → medium → low), or, already at low, `reasoning.max_tokens` set to half the new budget (sent instead of the effort). The turn message gets a note that the last attempt ran out before answering. The end of the reasoning text (8K characters) is kept in `TurnRecord.cut_off_reasoning` |
-| Not valid JSON (a broken completion) | Base messages, same budget |
+| Not valid JSON (a broken completion) | Base messages (with the rejection note, below), same budget |
 | Schema or state problems | A **temporary copy**: base + `[assistant: bad reply, user: "rejected, fix: ..."]`. Only the latest rejection is kept; the pool is not touched |
 | Only wording or `soft:` problems, on the last attempt | Accepted; the problems are kept in `TurnRecord.warnings` (`scripts/run_idea.py` reports the count), so a wording slip cannot fail a chair turn and the run |
+
+**Rejection note.** A retry from the base messages never resends a rejected reply, but when an earlier attempt of the turn was rejected, the turn message gets a note listing that rejection's problems ("Your earlier attempt on this turn was rejected. Avoid these problems: …"), beside the cut-off note if there is one. Without it, a cut-off between two attempts lost the feedback: in dev run `20261218-121433-p01-face-clay-mask-md`, attempt 1 was rejected, attempt 2 was cut off, and attempt 3 repeated attempt 1's mistakes, which cost the planner its section and the run its plan. Resending the rejected reply as well would make the cut-off likelier, so only the problems are carried.
 
 After 3 attempts the turn is recorded as `failed` and `TurnFailed` is raised. Usage, including cached and cache-write tokens, is summed over attempts in `TurnRecord.usage`. Rejected raw replies are kept, truncated to 20K characters, in `TurnRecord.rejected` for audit; they never enter a pool. Each error line of a cut-off names the budget and the effort or reasoning cap it ran with.
 
